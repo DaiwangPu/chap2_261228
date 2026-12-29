@@ -2,7 +2,7 @@
 
 用于硕士论文第二项工作。研究在有下游信号的直行路段，怎样在保护公交的同时允许 CAV 借道，以及这种共享对社会车和公交实际运行产生什么影响。
 
-**在 PyCharm 打开整个项目，编辑 [config.py](config.py)，再运行 [main.py](main.py)。** 默认运行 30 个随机种子的 A、B、C 三组，共 90 次仿真。首次使用建议先把 `RUN_MODE` 设为 `"check"`，只检查环境。
+**在 PyCharm 打开整个项目，编辑 [config.py](config.py)，再运行 [main.py](main.py)。** 默认运行 6200 至 6204 五个随机种子的 A、B、C 三组，共 15 次仿真。首次使用建议先把 `RUN_MODE` 设为 `"check"`，只检查环境。
 
 仓库包含三段路网预览、控制器、仿真和分析程序。仿真结果保存在本地的 `results/`，不随仓库分发。完成仿真后，用浏览器打开 `results/批次名/analysis/index.html` 查看报告和逐车记录。
 
@@ -41,7 +41,7 @@ B、C 中，已借道的 CAV 可在 J1 前并回，也可留在 0 号道通过 J
 | `"analyze"` | 读取 `ANALYSIS_BATCH` 指定的完整旧批次，只重新做数据处理和分析，无需 SUMO | `results/批次名/reviews/review_时间戳/` |
 | `"check"` | 检查参数、Python 依赖与 SUMO 文件路径。版本和 TraCI 实际读数在正式启动时另行核对 | 不创建批次 |
 
-**注意运行量。** 默认 `SEEDS = tuple(range(6200, 6230))`。全量轨迹会占用较多磁盘空间。想先运行一个种子，可以改为 `SEEDS = (6200,)`，末尾逗号要保留。单种子仍运行 A、B、C 三组，报告只提供点估计。
+**注意运行量。** 默认 `SEEDS = tuple(range(6200, 6205))`。全量轨迹会占用较多磁盘空间。想先运行一个种子，可以改为 `SEEDS = (6200,)`，末尾逗号要保留。单种子仍运行 A、B、C 三组，报告只提供点估计。
 
 ## 2. 我想改哪个参数
 
@@ -50,7 +50,7 @@ B、C 中，已借道的 CAV 可在 J1 前并回，也可留在 0 号道通过 J
 ```python
 RUN_MODE = "simulate"
 BATCH_LABEL = "share"
-SEEDS = tuple(range(6200, 6230))
+SEEDS = tuple(range(6200, 6205))
 JOBS = 6
 SOCIAL_FLOW = 1800
 CAV_SHARE = 0.50
@@ -77,9 +77,24 @@ DRAIN = 3600
 | 改进 MOBIL | `P`、`THETA`、`B_SAFE` | 礼让系数、激励门槛、目标后车制动阈值。观察窗 `N`、`H` 自动推导 |
 | B 组 | `FIXED_D` 米 | 默认 150 m，用后方公交车头到 CAV 车尾的净距离 |
 | C 组公交保护 | `LAG_MAX` 米，`DELAY_MAX`、`RESERVE`、`BUFFER` 秒 | 分别管理预测轨迹滞后、允许过线延误、放行时间裕度和清空余量 |
-| C 组放行与复核 | `GAIN_LOW`、`GAIN_HIGH`、`GAIN_SELF`、`CRIT_EPS`、`REVIEW_S`、`DEFER_S`、`THAW_CHECKS` | 总节时和自身节时、绿末补位裕度、复核和解除冻结 |
+| C 组放行与复核 | `CANDIDATES`、`REVIEW_S`、`THAW_CHECKS` | 默认 `None` 不设详审数量上限，正整数可指定上限。后两项分别为复核间隔和解除冻结所需的安全复核次数 |
 | 预测长度 | `FORECAST_CYCLES` | 默认最多 10 个信号周期。需求上调后检查 `cutoff_total` 和公交检查是否完整 |
 | 分析与输出 | `BLOCK_S`、`BUS_THRESHOLDS`、`BOOT_N`、`BOOT_SEED`、`CONFIDENCE`、`FIGURE_DPI`、`CHECK_FRAMES` | 只重做分析时可以调整。关闭逐帧核对会跳过公交道占用和部分轨迹核验 |
+
+### 复现 2550 辆社会车/h、90 班公交/h 的高需求场景
+
+仓库默认设置为社会车 1800 辆/h、公交 45 班/h。复现高需求场景时，在 [config.py](config.py) 中将下列四个参数改为对应值，保留其余默认设置，运行 [main.py](main.py)。
+
+```python
+SOCIAL_FLOW = 2550
+BUS_HEADWAY = 40
+POST_DEMAND = 4500
+DRAIN = 10800
+```
+
+每个种子（6200 至 6204）运行 A、B、C 三组。CAV 比例为 50%，公交每 40 秒发一班。C 组不限制每步详审数量，每步最多批准 1 辆。预热 900 秒，主统计窗为 [900, 4500) 秒。窗后按同样的需求继续发车至 9000 秒，停发后最多再用 10800 秒排空。排空可能耗时较长，程序会在所有计划车辆驶出后结束仿真。
+
+### 重新分析已有批次
 
 要重新分析本地已有批次，先确认 `results/批次名/raw/` 中的原始数据完整。然后按下方示例修改 `config.py`，将 `ANALYSIS_BATCH` 替换为本机实际的批次文件夹名称。运行后会生成新的分析目录，原始数据和原报告都保留。
 
@@ -89,7 +104,10 @@ ANALYSIS_BATCH = "你的批次文件夹名"
 CHECK_FRAMES = True
 ```
 
-重分析会从该批次的 `raw/design.json` 读取实际流量、种子、步长、限速、路段和统计时钟。若要改变交通需求、控制规则、预热或统计窗，请用 `simulate` 生成新批次。换名后只需将 `ANALYSIS_BATCH` 填成目标文件夹名。
+重分析会从批次的 `raw/design.json` 读取流量、种子、步长、限速、路段和统计时钟。若要改变交通需求、控制规则、预热或统计窗，请用 `simulate` 生成新批次。
+
+- 三段路网必须保留 `frames.bin.gz`。即使 `CHECK_FRAMES = False`，仍会读取起步、J1 和 J2 附近的轨迹，以便分段及校核断面时间。此时跳过完整的逐帧核查和公交道占用统计。
+- 如果所选批次是仅取消详审上限并单独重跑 C 的归档（`stage = C_only`），程序会按 `reference` 在同一 `results/` 目录下找到 A、B 原批次。两批须保留各自的原始文件、完成标记与原引用名称。程序核对设计、源码指纹、同种子发车清单、路网和配置，仅读取新 C。各组来源可查 `audit.csv`。
 
 ## 3. 三组怎样运行
 
@@ -99,13 +117,20 @@ CHECK_FRAMES = True
 |---|---|
 | A 全时专用 | 公交车道只允许公交。两条普通车道的 CAV 仍由相同的改进 MOBIL 产生换道意愿 |
 | B 固定距离 | CAV 有借道意愿且安全时，后方最近公交净距大于 `FIXED_D` 才可申请通过。达到或小于阈值则请求安全清空 |
-| C 动态共享 | 按保持、试放与慢响应预测检查公交优先、社会车净节时和绿末补位。风险出现时冻结相关准入，比较立即和延后并回 |
+| C 动态共享 | 按短时位移增益排序，对受影响的公交逐班核查保持、试放和慢响应预测。风险出现时冻结相关准入，有安全且有效的并回机会时清空 |
 
 - 公交、CAV、HDV 分别采用 IDM、ACC、Krauss。HDV 只在普通车道由 SUMO 自主换道。CAV 和 HDV 的 `lcKeepRight = 0`、`lcSpeedGainRight = 1`。
 - CAV 使用 TraCI 换道模式 512。Python 先计算换道意愿，再做安全校核和借道审批。改进 MOBIL 在连续横移期间比较本车、新旧后车的预测位移变化。原始 MOBIL 分数作为诊断记录保留。
 - CAV 自愿从公交道并回时只检查安全、边界和同一时刻的冲突。清空指令未完成，车辆继续行驶并在后续状态下重新判断。按发令和按实际完成分开计数。
 - J1 是连续换道的完成边界。E0 内没有额外的固定禁换道区。CAV 在预测中检查剩余距离、横移和车身摆正。HDV 由 SUMO 自主选择换道，仿真接口仅在按当时速度、速度上限与车身余量无法保证在 J1 前完成新动作时，临时限制新发起的动作。减速后空间重新足够就恢复原模式，不指定 HDV 的目标车道。E1、E2 通过车道权限禁止左右换道。每步仍检查越界横移。
 - 固定三车道结构、跟驰模型种类、接口常量及自动推导量在配置下半部列出。若以后更换跟驰模型或车道数，还需要同步调整建网、预测和 TraCI 核验逻辑。
+
+### C 组的准入和清空
+
+1. 仅审核改进 MOBIL 已产生的借道意愿。先过滤安全检查失败、间隙冲突或无法在 J1 前完成的候选。用本车和新旧社会后车的短时净位移增益排序，每轮定期复核给等待复查最久的申请一次优先机会。默认 `CANDIDATES = None`，按顺序逐辆详审，直至首辆通过或本步候选用尽。每步最多批准 1 辆借入，下一步用更新后的交通状态重新判断。改回 `2` 可复现每步最多详审两辆的旧规则。
+2. 每班公交入网时冻结只含公交的参考轨迹。若候选后方暂无公交，按已观测到的首班时刻与固定班距预测下一班，提前核查安全插入和过线影响。首班出现前、应到未到时暂停新准入。控制器不读未来清单或 A 组结果。若以后改为随机班距，要同步替换该时钟。
+3. 保持现状与试放都只在换道阶段保留多车道耦合，随后仅推演公交道到受保护班次的截止时刻。试放要通过常规和慢响应两种预测。每班预测过线预算上限为 `DELAY_MAX = 0.2` 秒，参考绿末前 `RESERVE = 1.0` 秒内不再给正延误。已产生的预测延误占用同一预算。还要检查插入、停车、位置滞后、信号和间隙。门槛用于预测，实际影响由配对数据检验。
+4. 每步观察实车状态，定期或遇到公交道占用、信号变化时复核。发现风险即冻结相关准入。若安全并回能解除风险且不损害其他原本安全的班次，再下达清空指令。申请时不预支未来清空成功的收益。并回失败继续行驶，过 J1 后不再发起换道。
 
 ## 4. 怎么看结果和原始数据
 
@@ -140,9 +165,12 @@ CHECK_FRAMES = True
 | `raw/s种子/组别/trips.csv` | 每车的计划、实际入网、过线、出段时刻，停车次数、速度因子、借道行驶距离等 |
 | `actions.csv`、`requests.csv.gz`、`clearance.csv.gz` | 实际指令、借道审批、清空复核。时间列 `tick` 与 `t_c` 等除以 `HZ` 得到秒 |
 | `bus.csv.gz`、`traffic.csv.gz`、`frames.bin.gz` | 公交逐步轨迹、主窗排队记录和全量压缩轨迹。最后一个用 `sharing.archive.read_frames` 分块读 |
+| `times_s.npy`、`analysis/audit.csv` | 前者为单次运行的三列逐步耗时，单位秒，依次为整步、改进 MOBIL、动作选择。后者记录各次总耗时及主窗分项统计，旧批次只有总耗时 |
 | `run.json`、`runtime.json`、`sumo.log`、`issues.csv` | 运行状态、实际读取的车型和仿真设置、原始警告、异常 |
 | `analysis/index.html`、`analysis/报告.md`、`analysis/figures/` | 可离线浏览的查询页、中文分析和插图。新报告导出 PNG 和 PDF |
 | `analysis/runs.csv`、`summary.csv`、`comparisons.csv` | 逐种子逐组指标、组均值与区间、配对差与有效清单数 |
+| `segments.csv` | 每种子和等权汇总的耗时、延误、自由流、相对 A 的净差与增长率。可按 `type`、`section`、`group` 筛选 |
+| `bus_distribution.csv`、`bus_bins.csv` | 主窗公交到 J2 及各段的正新增延误分位数、区间频数、超限班次和延误秒数占比 |
 | `vehicles.csv.gz`、`buses.csv`、`bus_thresholds.csv`、`people.csv` | 主窗逐车行程、同班公交、延误超限分布、社会车逐车节时 |
 | `cycles.csv`、`blocks.csv`、`audit.csv`、`warnings.csv` | 按实际信号周期与分段的统计、逐次核验和原始警告 |
 
@@ -152,11 +180,15 @@ CHECK_FRAMES = True
 
 - 默认仿真时钟从 0 开始。前 900 s 预热，主窗为 **[900, 4500) s**。主窗结束后继续发车至 6660 s，随后最多再排空 3600 s。未完成排空时停止汇总并记录错误。
 - `flow_social` 统计主窗内实际越过停止线的社会车，按窗口时长折算为辆/h。它包含预热时段计划、主窗才过线的车。车辆守恒关系为主窗过线数等于计划数加窗初未过线存量减窗末未过线存量。
-- 三段路网用相邻轨迹帧插值得到 J1 和停止线 J2 的通过时刻。J3 是路网终点，车辆到达后由 SUMO 移除。新批次的 `exit` 取 [TraCI 到达事件](https://github.com/eclipse-sumo/sumo/blob/v1_24_0/docs/web/docs/TraCI/Simulation_Value_Retrieval.md)所在仿真步的步末时刻，即 `exit_tick / HZ`，默认分辨率 0.2 s。`last_x` 是末次可见位置。程序用 [TripInfo](https://github.com/eclipse-sumo/sumo/blob/v1_24_0/docs/web/docs/Simulation/Output/TripInfo.md) 的到达车道、位置和时间校核，其中 `arrival` 标记该步起点。自由流时间下界也按整步和终点容差计算。
-- `all_time_s`、`social_time_s` 按计划发车时刻入窗。全程耗时为 `exit − planned`，分解为 `depart − planned` 和 `exit − depart`。即便出段晚于统计窗也跟踪到底。
-- `bus_added_s` 对每班车取 `max(实际过线时刻 − 同班 A 过线时刻, 0)` 后平均。用同一辆公交在 A 组实际结果作对照。超过一步、错过绿末与跨周期分别统计。
-- 配对差以整份清单为单位。默认按相同种子配对重抽 5000 次，报告 95% 区间。基准值为零或重抽分母不稳定时相对变化留空。观察到的流率不能直接当作道路饱和通行能力。
-- 主要比较为 C 相对 A 的全车耗时、C 相对 B 的社会车耗时和公交正新增过线延误。请同时报告收益和代价。三组共同采用改进 MOBIL，无法借三组结果单独估计它相对经典 MOBIL 的独立增益。
+- **两类车辆均以 E0＋E1 为主。** 逐车表按计划发车时刻 `planned` 入窗，过线晚于窗末也保留。J1 和 J2 分别按车头首次经过 900、1000 m 的相邻两帧线性插值。J1 时刻记为 `j1_s`，J2 时刻记为 `cross`。速度、步长和长度均取自原批次。
+- **分开看路内与入口。** `entry` 为实际入网时刻 `depart` 减 `planned`，`e0` 为 `j1_s − depart`，`e1` 为 `cross − j1_s`，含信号等待。`j2_road` 为 E0＋E1 纯路内时间，`j2` 为计划发车至 J2 的总时间，等于入口等待加路内时间。`e0_with_wait` 为计划发车至 J1。汇总示例为 `social_j2_road_time_s`、`social_j2_time_s`、`bus_j2_delay_s`。
+- **行程延误**等于实际耗时减逐车自由流时间。按首帧车头位置和仿真时钟，E0 基准为 `DT + (CUTOFF − 车长 − 0.1) / desired_speed`，E1 基准为 `(LINE − CUTOFF) / desired_speed`。入口等待全部计入含等待的延误。计算 J1 和 J2 时不使用终点的整步取整。
+- **增长率和延误分布。** 在 `segments.csv` 选 `seed=mean` 查看种子等权均值。时间与延误增长率分别为本组均值相对 A 对应均值的变化百分比，分母为零时留空。各段净差保留正负号，`signed_share_of_change_pct` 为分段净差占到 J2 总净差的比例。各段方向相反时会有负值或超过 100%，宜直接报告秒数。`delay_share_pct` 则是该段延误占本组总延误的比例。
+- `bus_added_s` 为每班 `max(实际过线时刻 − 同种子同班 A 过线时刻, 0)` 的均值，零值也保留。分段正新增量不能直接相加。`bus_distribution.csv` 和 `bus_bins.csv` 选 `seed=pooled`、`section=j2` 查看合并班次分布。区间左开右闭，零值单列。`above_upper_pct` 为超过区间上界的班次占比，`above_delay_share_pct` 为这些班次贡献的全部正新增秒数占比。分布按班次合并，报告的组均值按种子等权。
+- E2 仅用于出段核对与历史对照。兼容字段 `all_time_s`、`social_time_s`、`bus_time_s` 和逐车表 `elapsed`、`delay` 仍截止于 J3。新评价请使用含 `j2` 的字段。J3 是路网终点，车辆到达后由 SUMO 移除。新批次的 `exit` 取 [TraCI 到达事件](https://github.com/eclipse-sumo/sumo/blob/v1_24_0/docs/web/docs/TraCI/Simulation_Value_Retrieval.md)所在仿真步的步末时刻，即 `exit_tick / HZ`，默认分辨率 0.2 s。`last_x` 是末次可见位置。程序用 [TripInfo](https://github.com/eclipse-sumo/sumo/blob/v1_24_0/docs/web/docs/Simulation/Output/TripInfo.md) 的到达车道、位置和时间校核，其中 `arrival` 标记该步起点。J3 的自由流时间下界按整步和终点容差计算。
+- 配对差以整份清单为单位。默认按相同种子配对重抽 5000 次，报告 95% 区间。基准值为零或重抽分母不稳定时相对变化留空。仅有 5 个种子时区间用于展示种子间波动，请同时查看各个种子的结果。观察到的流率不能直接当作道路饱和通行能力。
+- `runtime_s` 是单次实际占用时间，含启动、预热、主窗、后续发车、排空和运行期日志。不同进程时间会重叠。`full_step_ms` 用整次耗时除以总步数。`step_mean_ms`、`mobil_mean_ms` 和 `manager_mean_ms` 只在主窗统计。首次编译、机器负载、交通拥堵和并行数都会影响实际速度。
+- 比较三组的社会车 J2 过线率、路内耗时、含等待总耗时、公交行程延误与正新增过线延误，结合 E0、E1 分段和逐班分布解释差异。三组共同采用改进 MOBIL，无法借三组结果单独估计它相对经典 MOBIL 的独立增益。
 
 ## 6. 后续在新项目里继续
 
@@ -164,9 +196,9 @@ CHECK_FRAMES = True
 |---|---|
 | 需求、信号与路网 | [sharing/scene.py](sharing/scene.py)、[sharing/batch.py](sharing/batch.py) |
 | 车辆物理预测和改进 MOBIL | [sharing/physics.py](sharing/physics.py)、[sharing/mobil.py](sharing/mobil.py) |
-| 公交保护和准入清空 | [sharing/priority.py](sharing/priority.py)、[sharing/controller.py](sharing/controller.py) |
+| 公交保护和准入清空 | [sharing/controller.py](sharing/controller.py)、[sharing/policy.py](sharing/policy.py)、[sharing/local.py](sharing/local.py)、[sharing/priority.py](sharing/priority.py) |
 | 逐步仿真及实际执行 | [sharing/simulation.py](sharing/simulation.py)、[sharing/sumo_io.py](sharing/sumo_io.py)、[sharing/monitor.py](sharing/monitor.py) |
-| 结果统计和展示 | [analysis/data.py](analysis/data.py)、[analysis/metrics.py](analysis/metrics.py)、[analysis/study.py](analysis/study.py)、[analysis/report.py](analysis/report.py)、[analysis/figures.py](analysis/figures.py) |
+| 结果统计和展示 | [analysis/data.py](analysis/data.py)、[analysis/corridor.py](analysis/corridor.py)、[analysis/metrics.py](analysis/metrics.py)、[analysis/study.py](analysis/study.py)、[analysis/report.py](analysis/report.py)、[analysis/figures.py](analysis/figures.py) |
 
 - 新批次自动保存配置副本和源代码。要追溯某一次运行，优先读当批 `raw/design.json` 和 `raw/config.py`，不要用后来已修改的配置解释旧数据。
 - 若某次中断，先看批次根目录的 `error.txt`，再按种子查 `raw/failed_seed.json`、组目录的 `failure.json`、`issues.csv` 和 `sumo.log`。原始数据已经齐全且有 `complete.json` 时，可单独用 `analyze` 重新处理。

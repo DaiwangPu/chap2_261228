@@ -6,8 +6,31 @@ import numpy as np
 import pandas as pd
 
 import config as cfg
-from . import data, metrics
+from . import corridor, data, metrics
 from .data import require
+
+
+def timing(case, run, p):
+    """Keep wall time and the observed-clock substeps separate. Support old batches."""
+    out = dict(runtime_s=run["runtime_s"], runtime_min=run["runtime_s"]/60,
+               ticks=run["last_tick"], full_step_ms=run["runtime_s"]*1000/run["last_tick"])
+    if "timing" not in run:
+        return out
+    raw = np.load(case / "times_s.npy", allow_pickle=False)
+    require(raw.shape == (out["ticks"], 3) and np.isfinite(raw).all() and (raw >= 0).all()
+            and np.all(raw[:, 0] >= raw[:, 1]+raw[:, 2]), f"{case} 时步耗时记录异常")
+    obs = raw[max(0, p.warm*p.HZ-1):p.end*p.HZ-1]
+    for i, name in enumerate(("step", "mobil", "manager")):
+        values = obs[:, i]*1000
+        for key, value in dict(n=len(values), mean_ms=values.mean(), max_ms=values.max(),
+                               p95_ms=np.quantile(values, .95), p99_ms=np.quantile(values, .99),
+                               over_step=np.count_nonzero(values > 1000*p.DT)).items():
+            require(abs(run["timing"][name][key]-value) < 1e-7, f"{case} 耗时摘要与时步不符")
+            out[f"{name}_{key}"] = value
+    for key in ("project_K", "project_V", "project_I", "project_slow", "project_O",
+                "lane_cells", "lane_steps", "coupled_cells", "coupled_extensions", "ready"):
+        out[key] = run["counts"].get(key, 0)
+    return out
 
 
 def extract(job):
@@ -15,19 +38,35 @@ def extract(job):
     folder = raw / f"s{seed}"
     p = data.parameters(design)
     plans, hashes = data.read_plans(folder, seed, design, p)
+    previous = None
+    if p.ab_batch:
+        reference = data.source_raw(raw, p, "A")
+        previous = data.read_json(reference / "design.json")
+        prior = reference / folder.name
+        origin, old_hashes = data.read_plans(prior, seed, previous, data.parameters(previous))
+        require(origin.equals(plans) and hashes == old_hashes
+                and data.sha(prior/"C"/"case.sumocfg") == data.sha(folder/"C"/"case.sumocfg"),
+                f"s{seed} 的车辆清单、路网或配置不一致")
     tables = {key: [] for key in ("runs", "vehicles", "buses", "cycles", "blocks", "audit")}
     notes = []
     base_trace = base_positions = None
     for group in p.GROUPS:
         tag = dict(seed=seed, group=group)
-        case = folder / group
-        t, run = data.read_case(case, p, seed, design, plans, hashes)
+        case = data.source_raw(raw, p, group) / folder.name / group
+        source = previous if previous and group != "C" else design
+        t, run = data.read_case(case, p, seed, source, plans, hashes)
         h = metrics.select(t, p)
         warnings = data.log_messages(case, p, seed)
-        trace = data.inspect_frames(case, p, run, warnings) if check_frames else None
+        marks = corridor.Passages(p) if p.terminal_event else None
+        trace = (data.inspect_frames(case, p, run, warnings, passages=marks, full=check_frames)
+                 if check_frames or marks is not None else None)
+        if marks is not None:
+            corridor.measure(h, marks.locate(t), p)
         notes.extend(warnings)
         if group == "A":
             base, a, base_trace = t, h, trace
+        if marks is not None:
+            corridor.pair_sections(h, a, p)
         pair, b = metrics.pairs(h, a, p)
         b, pos, service = metrics.bus_service(case, b, t, base, base_positions, trace, p)
         if group == "A":
@@ -36,6 +75,9 @@ def extract(job):
         b.loc[b.signed_guard_s.abs() <= p.EPS, "signed_guard_s"] = 0.0
         b["guard_added_s"] = b.signed_guard_s.clip(lower=0)
         r, v = metrics.outcomes(case, t, h, a, pair, trace, base_trace, p)
+        if marks is not None:
+            require(np.allclose(b.j1_s, b.guard_s, atol=p.EPS, rtol=0), "公交 J1 时刻与独立轨迹不符")
+            corridor.add_metrics(r, h, p)
         cycles = metrics.intervals(t, h, b, p)
         blocks = metrics.intervals(t, h, b, p, block)
         for df in (cycles, blocks):
@@ -47,10 +89,13 @@ def extract(job):
         # 兼容正式批次以实际断面位置命名的字段。
         r[f"bus_{p.CUTOFF:g}_added_s"] = r["bus_guard_added_s"]
         audit = dict(plans=len(t), exited=run["observations"].get("exited", 0),
-                     last_s=run["last_tick"] / p.HZ, runtime_s=run["runtime_s"],
+                     last_s=run["last_tick"] / p.HZ,
                      frame_rows=run["counts"].get("frame_rows", 0), frames_checked=check_frames,
                      warnings=len(warnings), warnings_checked=sum(z["verified"] for z in warnings),
                      cutoff_total=r["cutoff_total"], pending_after_post=r["n_pending_after_post"])
+        audit.update(timing(case, run, p))
+        audit.update(source_batch=source["name"], source_code=run["code"],
+                     section_trips=len(t) if marks is not None else 0)
         for k in p.NAMES:
             audit[k + "_max_kmh"] = run["max_speed_mps"][k] * 3.6 if (t.type == k).any() else np.nan
         for key, table in (("runs", pd.DataFrame([r])), ("vehicles", v), ("buses", b),
@@ -123,7 +168,12 @@ def paired(runs, eps):
             stable = baseline > eps and (n == 1 or np.all(draws[:, right] > eps))
             pct = 100 * avg / baseline if stable else np.nan
             rel_lo, rel_hi = interval(100 * d / draws[:, right] if n > 1 and stable else None)
-            main = (g + h, key) in {("CA", "all_time_s"), ("CB", "social_time_s"), ("CB", "bus_added_s")}
+            if "social_j2_time_s" in runs:
+                main = key in {"flow_social", "social_j2_road_time_s", "social_j2_road_delay_s",
+                               "social_j2_time_s", "social_j2_delay_s", "bus_j2_time_s",
+                               "bus_j2_delay_s", "bus_added_s"}
+            else:
+                main = (g + h, key) in {("CA", "all_time_s"), ("CB", "social_time_s"), ("CB", "bus_added_s")}
             contrasts.append(dict(pair=g+h, field=key, n=n, level=w[g].mean(), base=baseline, delta=avg,
                                   lo=lo, hi=hi, relative_pct=pct, relative_lo=rel_lo, relative_hi=rel_hi,
                                   principal=main, sd=difference.std(), minimum=difference.min(),
@@ -141,7 +191,7 @@ def by_person(vehicles, p):
         s = vehicles[vehicles.type.ne("bus") if kind == "social" else vehicles.type.eq(kind)]
         if s.empty:
             continue
-        wide = s.pivot(index=key, columns="group", values="elapsed")
+        wide = s.pivot(index=key, columns="group", values="j2_time_s" if "j2_time_s" in s else "elapsed")
         require(wide.notna().all().all(), "逐车配对缺失")
         for pair in ("CA", "BA", "CB"):
             x = wide[pair[1]] - wide[pair[0]]
@@ -168,4 +218,13 @@ def study(raw, design):
     tables["summary"], tables["comparisons"] = paired(tables["runs"], p.EPS)
     tables["bus_thresholds"] = thresholds(tables["buses"], p)
     tables["people"] = by_person(tables["vehicles"], p)
+    if p.terminal_event:
+        tables["segments"] = corridor.segment_table(tables["runs"], p)
+        tables["bus_distribution"], tables["bus_bins"] = corridor.distribution(
+            tables["buses"], p, cfg.BUS_THRESHOLDS)
+        primary = ["seed", "group", "flow_social", "social_j2_road_time_s", "social_j2_road_delay_s",
+                   "social_entry_time_s", "social_j2_time_s", "social_j2_delay_s",
+                   "bus_j2_time_s", "bus_j2_delay_s", "bus_added_s"]
+        r = tables["runs"]
+        tables["runs"] = r[primary + [k for k in r if k not in primary]]
     return tables

@@ -11,11 +11,12 @@ from .physics import SRC
 
 
 CHECK = ("bus_check last required_h slack pred_bus_cross lag pred_bus_stops delay insert_wait "
-         "interference")
+         "interference deadline entry_tick")
 GAIN = ("own total lane0 lane1 lane2 pred_cross keep_cross pred_clear follower cycle eta margin "
         "k_follow i_follow only_fill")
 FIELDS = {
-    "requests": "tick id application since x v gap rear fixed_ok leader follower_gap safe j0 jh jl result bus ref_cross " + CHECK + " " + GAIN,
+    "requests": "tick id application since x v gap rear fixed_ok leader follower_gap safe j0 jh jl result bus ref_cross " + CHECK + " " + GAIN +
+                " gain_m hold_bus_cross remaining marginal trial_slack scenario",
     "applications": "application id start end result",
     "union": "id start end classic improved",
     "protection": "tick bus ref_cross frozen " + CHECK,

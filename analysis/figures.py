@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 import config as cfg
+from .data import source_raw
 
 COLORS = {"A": "#54677D", "B": "#C26424", "C": "#00766C"}
 
@@ -66,9 +67,40 @@ def plot(raw, out, tables, p):
         ax.legend(frameon=False, ncols=3, loc="lower center", bbox_to_anchor=(.5, 1.01))
         finish(fig, key, title)
 
-    stacked("time", "社会车全程耗时分解", tr("平均耗时（s/辆）", "Mean time (s/vehicle)"),
-            [("social_in_road_s", tr("入网后行驶", "In network"), "#14796F"),
-             ("social_entry_s", tr("入口等待", "Entry wait"), "#D9994A")])
+    scoped = "segments" in tables
+    if scoped:
+        parts = [("entry", tr("入口等待", "Entry wait"), "#DC9846"),
+                 ("e0", tr("E0 路内", "E0"), "#4F6894"),
+                 ("e1", tr("E1 路内", "E1"), "#16857C")]
+        stacked("time", "社会车从计划发车到 J2 的时间分解", tr("平均耗时（秒/辆）", "Mean time (s/vehicle)"),
+                [(f"social_{part}_time_s", label, color) for part, label, color in parts])
+        if m[["social_j2_delay_s", "bus_j2_delay_s"]].notna().all().all():
+            fig, panels = plt.subplots(1, 2, figsize=(9.8, 3.8))
+            fig.subplots_adjust(left=.05, bottom=.18, top=.77, right=.985, wspace=.24)
+            for ax, kind, title in zip(panels, ("social", "bus"),
+                                       (tr("社会车辆", "Social traffic"), tr("公交车辆", "Buses"))):
+                ypos = np.arange(3)
+                lengths = np.zeros(3)
+                for part, label, color in parts:
+                    vals = m[f"{kind}_{part}_delay_s"].to_numpy()
+                    ax.barh(ypos, vals, left=lengths, color=color, height=.55, label=label)
+                    lengths += vals
+                high = max(1., float(max(lengths)))
+                for i, val in enumerate(lengths):
+                    ax.text(val+.025*high, i, f"{val:.2f}", ha="left", va="center", weight="bold")
+                ax.set(yticks=ypos, yticklabels=groups, ylim=(2.58, -.58), xlim=(0, high*1.27),
+                       xlabel=tr("平均延误（秒/辆）", "Delay (s/vehicle)"))
+                ax.set_title(title, pad=9, weight="bold")
+                ax.set_axisbelow(True)
+                ax.grid(axis="x", lw=.6, color="#DEE6EA")
+                ax.xaxis.set_major_locator(MaxNLocator(5))
+            fig.legend(*panels[0].get_legend_handles_labels(), loc="upper center", ncol=3,
+                       frameon=False, bbox_to_anchor=(.5, 1))
+            finish(fig, "segment_delay", "入口等待、E0 和 E1 的平均延误。左右两图横轴尺度不同，条末为到 J2 的延误总和。")
+    else:
+        stacked("time", "社会车全程耗时分解", tr("平均耗时（s/辆）", "Mean time (s/vehicle)"),
+                [("social_in_road_s", tr("入网后行驶", "In network"), "#14796F"),
+                 ("social_entry_s", tr("入口等待", "Entry wait"), "#D9994A")])
     m["ordinary"] = m.lane1_social + m.lane2_social
     stacked("flow", "社会车实际过线率与计划到达率", tr("社会车过线率（辆/h）", "Social flow (veh/h)"),
             [("ordinary", tr("普通车道", "General lanes"), "#54677D"),
@@ -92,6 +124,27 @@ def plot(raw, out, tables, p):
 
     if b.empty:
         return figures
+    if scoped:
+        bins = tables["bus_bins"]
+        q = bins[(bins.seed == "pooled") & (bins.section == "j2")]
+        labels_b = q[q.group == "B"].interval.tolist()
+        yy = np.arange(len(labels_b))
+        fig, ax = plt.subplots(figsize=(8.1, max(4.0, .64*len(yy)+.9)), layout="constrained")
+        for g, offset in (("B", -.18), ("C", .18)):
+            part = q[q.group == g].set_index("interval").loc[labels_b]
+            ax.barh(yy+offset, part.pct, height=.31, color=COLORS[g], label=g)
+            for i, (pct, n) in enumerate(zip(part.pct, part["count"])):
+                if n:
+                    ax.text(pct+1.2, i+offset, f"{n}  ({pct:.1f}%)", va="center", fontsize=9)
+        ax.set(yticks=yy, yticklabels=labels_b, xlim=(0, max(100, q.loc[q.group != "A", "pct"].max()+21)),
+               ylim=(len(yy)-.5, -.5), xlabel=tr("班次占比", "Share of buses"),
+               ylabel=tr("到 J2 正新增延误（秒）", "Positive extra delay at J2 (s)"))
+        ax.set_xticks(np.arange(0, 101, 20))
+        ax.xaxis.set_major_formatter(PercentFormatter(100, decimals=0))
+        ax.set_axisbelow(True)
+        ax.grid(axis="x", linewidth=.65, color="#DEE6EA")
+        ax.legend(frameon=False, loc="lower center", ncols=2, bbox_to_anchor=(.5, .99))
+        finish(fig, "bus_bins", "公交正新增过线延误的区间分布。条末为班次数和该组占比，零值单列。")
     fig, ax = axes()
     max_delay = max(p.DT, float(b.added_s.max()), *cfg.BUS_THRESHOLDS)
     for g in ("B", "C"):
@@ -112,22 +165,24 @@ def plot(raw, out, tables, p):
     ax.legend(frameon=False, ncols=2)
     finish(fig, "bus_delay", f"公交过线延误超限比例，浅色区域为一个仿真步长，横轴按 ln(1 + 秒数 / {p.DT:g}) 展开")
 
-    if m.social_time_s.notna().all():
+    clock = "social_j2_time_s" if scoped else "social_time_s"
+    if m[clock].notna().all():
         fig, ax = axes()
         a = r.loc[r.group == "A"].set_index("seed")
         for g, marker in (("B", "o"), ("C", "^")):
             z = r.loc[r.group == g].set_index("seed")
-            x, y = a.social_time_s - z.social_time_s, z.bus_added_s
+            x, y = a[clock] - z[clock], z.bus_added_s
             valid = x.notna() & y.notna()
             if valid.any():
                 ax.scatter(x[valid], y[valid], color=COLORS[g], marker=marker, alpha=.55, s=34, label=g)
                 ax.scatter(x[valid].mean(), y[valid].mean(), color=COLORS[g], marker="D",
                            s=70, edgecolor="white", linewidth=1.2, zorder=5)
-        ax.set_xlabel(tr("相对 A 的社会车平均节时（s/辆）", "Mean car time saved vs A (s)"))
+        ax.set_xlabel(tr("相对 A 的社会车平均节时（秒/辆）" + (" · 至 J2" if scoped else ""),
+                         "Mean car time saved vs A (s)"))
         ax.set_ylabel(tr("公交正新增过线延误（s/班）", "Extra bus delay (s)"))
         if ax.collections:
             ax.legend(frameon=False, ncols=2, loc="lower center", bbox_to_anchor=(.5, 1.01))
-        finish(fig, "trade", "逐清单的社会车节时与公交延误，菱形为组均值")
+        finish(fig, "trade", "逐清单的社会车节时与公交延误，菱形为组均值" + ("，均以 J2 为终点" if scoped else ""))
 
     candidate = b[(b.group != "A") & (b.added_s > p.EPS)]
     if not candidate.empty:
@@ -136,7 +191,8 @@ def plot(raw, out, tables, p):
         fig, ax = axes()
         traces = []
         for g in groups:
-            path = raw / f"s{pick.seed}" / g / "bus.csv.gz"
+            origin = source_raw(raw, p, g) if scoped else raw
+            path = origin / f"s{pick.seed}" / g / "bus.csv.gz"
             records = pd.read_csv(path, usecols=["tick", "id", "x", "v"])
             z = records[records.id == pick.id].copy()
             z["group"], z["seed"], z["time_s"] = g, pick.seed, z.tick / p.HZ

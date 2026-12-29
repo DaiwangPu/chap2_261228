@@ -32,7 +32,7 @@ button:disabled{opacity:.4;cursor:default}button:focus-visible,a:focus-visible{o
 </head>
 <body>
 <header><div><small>配对实验　/　@@TITLE@@</small><h1>公交专用车道共享效果</h1><p>@@SUBTITLE@@</p></div></header>
-<nav><div><a href="#overview">核心比较</a><a href="#road">道路效率</a><a href="#bus">公交影响</a><a href="#lookup">逐车查询</a><a href="#checks">运行核查</a><a href="#files">数据文件</a></div></nav>
+<nav><div><a href="#overview">核心比较</a><a href="#road">道路效率</a><a href="#segments">分段延误</a><a href="#bus">公交影响</a><a href="#distribution">延误分布</a><a href="#lookup">逐车查询</a><a href="#timing">仿真耗时</a><a href="#checks">运行核查</a><a href="#files">数据文件</a></div></nav>
 <main>
 @@BODY@@
 <section id="lookup"><h2>同一辆车在三组中的行程</h2>
@@ -44,8 +44,14 @@ button:disabled{opacity:.4;cursor:default}button:focus-visible,a:focus-visible{o
 <button id="prev">上一辆</button><button id="next">下一辆</button><button id="maxbus">公交最大延误</button>
 </div>
 <p aria-live="polite" id="match"></p>
-<div class="grid"><table><thead><tr><th>组别</th><th>入网</th><th>等待</th><th>过线</th><th>出段</th><th>全程耗时</th><th>过线差（相对 A）</th><th>停车次数</th><th>出段车道</th></tr></thead><tbody id="result"></tbody></table></div>
-<p>过线差保留正负号。公交新增延误只取正值。车道 0 是公交道，1、2 是普通车道。表内数值四舍五入显示，计算以原始精度为准。</p></section>
+<div class="grid"><table><thead><tr><th>组别</th><th>入口等待</th><th>入网</th><th>J1 时刻</th><th>J2 时刻</th><th>J3 时刻</th><th>到 J3 耗时</th><th>停车次数</th><th>出段车道</th></tr></thead><tbody id="result"></tbody></table></div>
+<div id="sectionDetail" hidden>
+<h3>到 J2 的耗时和延误</h3>
+<div class="grid"><table><thead><tr><th>组别</th><th>入口等待</th><th>E0 耗时</th><th>E1 耗时</th><th>路内合计</th><th>含等待到 J2</th><th>相对 A 用时差</th><th>耗时变化</th></tr></thead><tbody id="travel"></tbody></table></div>
+<div class="grid"><table><thead><tr><th>组别</th><th>入口等待</th><th>E0 延误</th><th>E1 延误</th><th>路内合计</th><th>含等待到 J2</th><th>延误变化</th><th>正新增延误</th></tr></thead><tbody id="delays"></tbody></table></div>
+<p>到 J2 计入入口等待，E0 从实际入网开始。两项变化率均以同一车辆在 A 组的记录为分母，分母为零时显示横线。正新增延误只保留相对 A 变慢的部分。</p>
+</div>
+<p>车道 0 是公交道，1、2 是普通车道。表内四舍五入显示，计算以原始精度为准。</p></section>
 <section id="files"><h2>数据文件</h2>@@FILES@@</section>
 </main>
 <script type="application/json" id="dataset">@@DATA@@</script>
@@ -53,9 +59,12 @@ button:disabled{opacity:.4;cursor:default}button:focus-visible,a:focus-visible{o
 "use strict";
 const $=id=>document.getElementById(id);
 const data=JSON.parse($("dataset").textContent);
+for(const a of document.querySelectorAll("nav a")){
+  if(!$(a.hash.slice(1))) a.remove();
+}
 const seeds=Object.keys(data);
 const names={bus:"公交",cav:"CAV",hdv:"HDV"};
-const f=x=>Number(x).toFixed(4);
+const f=x=>(Math.abs(x)<0.00005?0:Number(x)).toFixed(4);
 let list=[],i=0,peak=null,best=-Infinity;
 for(const key of seeds) {
   $("seed").add(new Option(key,key));
@@ -65,19 +74,29 @@ for(const key of seeds) {
     if(loss>best){best=loss; peak=[key,r[0]];}
   }
 }
+function appendRow(id, values){
+  const tr=document.createElement("tr");
+  for(const value of values){
+    const td=document.createElement("td");td.textContent=value;tr.append(td);
+  }
+  $(id).append(tr);
+}
 function show(){
   const row=list[i];
   $("prev").disabled=i===0;
   $("next").disabled=i+1>=list.length;
-  $("result").replaceChildren();
+  for(const body of ["result","travel","delays"]) $(body).replaceChildren();
+  $("sectionDetail").hidden=!row||row[3].length<6;
   if(!row){$("match").textContent="当前筛选条件下没有车辆。";return;}
   $("match").textContent=(i+1)+" / "+list.length+"　"+row[0]+"　"+names[row[1]]+"　计划发车 "+f(row[2])+" s";
   for(let j=0;j<3;j++){
-    const [depart,cross,exit,stops,lane]=row[j+3],tr=document.createElement("tr");
-    for(const value of ["ABC"[j],f(depart),f(depart-row[2]),f(cross),f(exit),f(exit-row[2]),f(cross-row[3][1]),stops,lane]){
-      const td=document.createElement("td");td.textContent=value;tr.append(td);
+    const [depart,cross,exit,stops,lane,j1,d0,d1,d,rate]=row[j+3], g="ABC"[j], wait=depart-row[2];
+    appendRow("result",[g,f(wait),f(depart),j1==null?"—":f(j1),f(cross),f(exit),f(exit-row[2]),stops,lane]);
+    if(j1!=null){
+      const diff=cross-row[3][1], base=row[3][8];
+      appendRow("travel",[g,f(wait),f(j1-depart),f(cross-j1),f(cross-depart),f(cross-row[2]),f(diff),f(rate)+"%"]);
+      appendRow("delays",[g,f(wait),f(d0),f(d1),f(d0+d1),f(d),base>0?f(100*(d-base)/base)+"%":"—",f(Math.max(0,diff))]);
     }
-    $("result").append(tr);
   }
 }
 function filter(){

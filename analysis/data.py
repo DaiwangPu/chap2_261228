@@ -26,21 +26,48 @@ def sha(path):
 
 
 def read_design(raw):
-    if not (raw / "complete.json").is_file():
-        raise FileNotFoundError(f"{raw} 缺少 complete.json，请确认批次名称及仿真是否完整结束。")
-    complete = read_json(raw / "complete.json")
+    """完整三组或仅重跑 C 的配对批次。每个来源保留本身的代码指纹。"""
     design = read_json(raw / "design.json")
     seeds, groups = design["seeds"], design["design"]["GROUPS"]
     require(groups == ["A", "B", "C"] and seeds and len(seeds) == len(set(seeds)), "组别或种子不完整")
+    c_only = design.get("stage") == "C_only"
+    mark = "c_complete.json" if c_only else "complete.json"
+    if not (raw / mark).is_file():
+        raise FileNotFoundError(f"{raw} 缺少 {mark}，请确认批次名称及仿真是否完整结束。")
+    complete = read_json(raw / mark)
     require(complete["design"] == sha(raw / "design.json")
             and complete["progress"] == sha(raw / "progress.jsonl")
             and design["source_archive"] == sha(raw / "source.zip"), "批次参数、进度或源码存档已改变")
     progress = [json.loads(line) for line in (raw / "progress.jsonl").read_text("utf-8").splitlines()]
-    expected = {(s, g) for s in seeds for g in groups}
+    expected = {(s, g) for s in seeds for g in (["C"] if c_only else groups)}
     require(complete["runs"] == len(progress) == len(expected)
             and {(x["seed"], x["group"]) for x in progress if x["status"] == "ok"} == expected,
-            "缺少完整 A/B/C 配对，不能统计")
+            "运行记录与设计不一致，不能统计")
+    if c_only:
+        require(design["executed_groups"] == complete["groups"] == ["C"]
+                and complete["inputs"] == sha(raw / "identical_inputs.json"), "C 组清单被修改")
+        old_raw = reference_raw(raw, design["reference"])
+        require(sha(old_raw / "design.json") == design["reference_design"]
+                and read_json(old_raw / "design.json").get("stage") != "C_only",
+                "A、B 的原批次不匹配")
+        old = read_design(old_raw)
+        for key in ("seeds", "window", "post_demand_s", "drain_after_post_s", "binaries"):
+            require(old[key] == design[key], f"C 与原批次的 {key} 不一致")
+        require(old["code"] == design["reference_code"]
+                and old["design"] | {"CANDIDATES": design["design"]["CANDIDATES"]} == design["design"]
+                and design["parameter_change"] == {
+                    "CANDIDATES": [old["design"]["CANDIDATES"], design["design"]["CANDIDATES"]]
+                }, "除 C 组详审数量外还有参数变化")
     return design
+
+
+def reference_raw(raw, name):
+    require(isinstance(name, str) and re.fullmatch(r"[\w-]+", name), "引用批次名无效")
+    return raw.parent.parent / name / "raw"
+
+
+def source_raw(raw, p, group):
+    return reference_raw(raw, p.ab_batch) if p.ab_batch and group in ("A", "B") else raw
 
 
 def parameters(design):
@@ -50,6 +77,7 @@ def parameters(design):
     p.demand_end = p.end + p.post
     p.limit = p.end + p.drain
     p.seeds = design["seeds"]
+    p.ab_batch = design["reference"] if design.get("stage") == "C_only" else None
     # cap50_main01 has a downstream observation edge. Never reinterpret it as a J3 event.
     p.terminal_event = getattr(p, "EXIT_METHOD", None) == "arrived_step_end"
     if p.terminal_event:
@@ -198,7 +226,7 @@ def check_warning(row, frames, p):
         row.update(leader=leader["id"].decode(), gap_m=leader["x"] - p.LENGTH[leader["kind"]] - a["x"])
 
 
-def inspect_frames(case, p, run, messages):
+def inspect_frames(case, p, run, messages, *, passages=None, full=True):
     """分块读取全程轨迹。占用统计只用主窗、停止线上游、车身实际覆盖车道 0 的时刻。"""
     n = p.observe * p.HZ
     bus, cav = np.zeros(n, bool), np.zeros(n, bool)
@@ -208,6 +236,10 @@ def inspect_frames(case, p, run, messages):
     green, alerts = [], []
     ticks = {r["tick"] + k for r in messages if "tick" in r for k in (0, 1)}
     for f in read_frames(case / "frames.bin.gz"):
+        if passages is not None:
+            passages.observe(f)
+        if not full:
+            continue
         k, t, x, v = (f[s] for s in ("kind", "tick", "x", "v"))
         require(np.isfinite(v).all() and (v >= -p.EPS).all(), f"{case} 轨迹速度异常")
         for i in range(3):
@@ -228,6 +260,8 @@ def inspect_frames(case, p, run, messages):
         green.append(f[(k == p.CAV) & (f["lane"] == 0) & (t % p.PERIOD == 0) & (x < p.LINE)][["tick", "x"]].copy())
         if ticks:
             alerts.append(f[np.isin(t, list(ticks))].copy())
+    if not full:
+        return None
     require(counts.sum() == run["counts"].get("frame_rows", 0)
             and (peaks <= np.asarray(p.MAX_SPEED) + p.EPS).all()
             and np.allclose(peaks, [run["max_speed_mps"][k] for k in p.NAMES], atol=p.EPS, rtol=0),

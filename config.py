@@ -11,7 +11,7 @@ ANALYSIS_BATCH = "cap50_main01"  # 仅 analyze 使用，填 results 下已有的
 RESULTS_DIR = "results"          # 相对于项目目录，也可以填绝对路径
 SUMO_HOME = ""                   # 留空自动查找。手动示例 r"D:\Program Files\Eclipse\Sumo"
 JOBS = 6                         # 最多同时处理多少份清单。内存紧张时改为 1 或 2
-SEEDS = tuple(range(6200, 6230)) # 每个种子都跑 A、B、C。单个种子写 (6200,)
+SEEDS = tuple(range(6200, 6205)) # 每个种子都跑 A、B、C。单个种子写 (6200,)
 OPEN_REPORT = True               # 完成后在默认浏览器打开本地分析页
 
 # 2. 交通需求、时钟和信号 ───────────────────────────────────────────
@@ -36,17 +36,13 @@ THETA = 0.10                     # 换道激励门槛，m/s²
 B_SAFE = 4.0                     # 目标后车制动阈值，m/s²
 FIXED_D = 150.0                  # B 组后方公交净距阈值，m
 LAG_MAX = 1.0                    # C 组允许公交相对参考轨迹的最大位置滞后，m
-DELAY_MAX = 0.0                  # 允许的预测过线延误，s
-RESERVE = 1.0                    # 过线前保留的安全时间，s
+DELAY_MAX = 0.2                  # C 组每班公交相对固定参考的累计过线时间容差，s
+RESERVE = 1.0                    # 距参考绿末小于此值时不再给正延误裕度，s
 BUFFER = 1.0                     # 主动清空时间余量，s
-GAIN_LOW = 2.0                   # 补位放行所需社会车总节时，车·s
-GAIN_HIGH = 8.0                  # 常规放行所需社会车总节时，车·s
-GAIN_SELF = 3.0                  # 常规放行所需本车节时，s
-CRIT_EPS = 0.5                   # 识别临界补位的时间裕度，s
+CANDIDATES = None                # C 组按序详审至首辆通过或队列用尽，每步最多批准 1 辆。填 2 可复现旧上限
 REVIEW_S = 1.0                   # 规则定期复核间隔，s，状态变化也会触发
 THAW_CHECKS = 2                  # 连续多少次定期复核安全后解除冻结
-DEFER_S = 1.0                    # 清空可延后复核的时长，s
-FORECAST_CYCLES = 10             # 预测上限按完整信号周期计
+FORECAST_CYCLES = 10             # 异常保护上限。C 组常规审批按受影响公交的最迟过线时刻截止
 REFERENCE_AFTER_LINE = 60.0      # 预测中保留前序公交的过线后距离，m，最多到 E2 末端
 SIGNAL_LOOKAHEAD = 70.0          # 预测器在绿末检查停车可能性的距离，m
 
@@ -156,7 +152,6 @@ H = N * DT
 MAX_FORECAST = FORECAST_CYCLES * PERIOD
 STOP_TICKS = _ticks(STOP_S, "STOP_S")
 REVIEW_TICKS = _ticks(REVIEW_S, "REVIEW_S")
-DEFER_TICKS = _ticks(DEFER_S, "DEFER_S")
 HEADWAY_TICKS = _ticks(BUS_HEADWAY, "BUS_HEADWAY")
 
 
@@ -196,6 +191,8 @@ def validate():
     if RUN_MODE == "analyze":
         return
     _positive_integers(OBSERVE=OBSERVE, DRAIN=DRAIN, THAW_CHECKS=THAW_CHECKS, PROGRESS_S=PROGRESS_S)
+    if CANDIDATES is not None:
+        _positive_integers(CANDIDATES=CANDIDATES)
     _need(all(type(x) is int and x >= 0 for x in (WARM_UP, POST_DEMAND)), "WARM_UP、POST_DEMAND，要用非负整数秒")
     _need(isinstance(SEEDS, (list, tuple, range)) and len(SEEDS) > 0
           and all(type(x) is int and 0 <= x < 2**31 for x in SEEDS)
@@ -214,8 +211,7 @@ def validate():
     _need(all(a >= b for a, b in zip(EMERGENCY, DECEL)), "EMERGENCY 须不小于对应的 DECEL")
     _need(all(isinstance(pair, tuple) and len(pair) == 2 for pair in (ACC_GAP, ACC_AVOID, ACC_CLOSING)),
           "ACC_GAP、ACC_AVOID、ACC_CLOSING，须为二元组")
-    _need(0 <= GAIN_LOW <= GAIN_HIGH and GAIN_SELF >= 0, "GAIN_LOW、GAIN_HIGH、GAIN_SELF")
-    _need(min(FIXED_D, LAG_MAX, DELAY_MAX, BUFFER, RESERVE, CRIT_EPS, P, THETA, STOP_OFFSET,
+    _need(min(FIXED_D, LAG_MAX, DELAY_MAX, BUFFER, RESERVE, P, THETA, STOP_OFFSET,
               LC_KEEP_RIGHT, LC_SPEED_GAIN_RIGHT, ACC_OVERRIDE, REFERENCE_AFTER_LINE) >= 0, "控制参数不能为负")
     _need(min(B_SAFE, SIGNAL_LOOKAHEAD, GAP, IDM_DELTA) > 0, "安全制动阈值、前视距离、最小间距与 IDM 指数")
     _need(MAX_FORECAST > (LINE - BUS_X) / BUS_V * HZ, "FORECAST_CYCLES，预测长度不足以覆盖公交自由行驶")

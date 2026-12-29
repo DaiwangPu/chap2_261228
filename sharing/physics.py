@@ -297,7 +297,8 @@ def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
     """Synchronous class-specific prediction, one identity even with two occupied lanes.
 
     The driver never observes a future SUMO state. 'wait=-1' is the single
-    hypothetical bus, kept off the road until safe insertion at BUS_X.
+    hypothetical bus for immediate entry. A virtual bus with WAIT=-(1+d)
+    remains off-road for d steps before seeking safe insertion at BUS_X.
     """
     n = s.shape[0]
     xx = np.empty((horizon + 1, n))
@@ -346,7 +347,7 @@ def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
                 if prog[i] >= W - EPS and status[i, CENTER] < 0:
                     status[i, CENTER] = k
         if ghost >= 0 and status[ghost, INSERT] < 0:
-            ok = True
+            ok = k >= -1 - s[ghost, WAIT]
             for i in range(n):
                 if i != ghost and mask[i] & 1:
                     g = x[i] - LENGTH[kinds[i]] - BUS_X - GAP

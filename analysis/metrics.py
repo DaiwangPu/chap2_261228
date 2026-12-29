@@ -200,7 +200,8 @@ def vehicle_effects(selected, base, trips, p):
     a = base.set_index("id")
     require(h.index.is_unique and h.index.equals(a.index), "Unpaired plans")
     require(h[["planned", "type"]].equals(a[["planned", "type"]]), "Different planned cohort")
-    h["saving_s"] = a.elapsed - h.elapsed
+    field = "j2_time_s" if "j2_time_s" in h else "elapsed"
+    h["saving_s"] = a[field] - h[field]
     h.loc[h.saving_s.abs() <= p.EPS, "saving_s"] = 0.0
     h["stop_reduction"] = a.stops - h.stops
     h["used_lane0"] = (trips.loc[h.index, "right_m"] > p.EPS).astype(int)
@@ -292,6 +293,14 @@ def intervals(t, h, b, p, seconds=None):
                  green_n=int((served.phase == "G").sum()), yellow_n=int((served.phase == "y").sum()),
                  entry_s=chosen.entry_wait.mean(), road_s=chosen.in_road.mean(),
                  elapsed_s=chosen.elapsed.mean(), bus_n=len(buses), bus_added_s=buses.added_s.mean())
+        if "j2_time_s" in chosen:
+            r.update(j2_time_s=chosen.j2_time_s.mean(), j2_delay_s=chosen.j2_delay_s.mean(),
+                     e0_time_s=chosen.e0_time_s.mean(), e1_time_s=chosen.e1_time_s.mean(),
+                     e0_delay_s=chosen.e0_delay_s.mean(), e1_delay_s=chosen.e1_delay_s.mean(),
+                     j2_road_time_s=chosen.j2_road_time_s.mean(), j2_road_delay_s=chosen.j2_road_delay_s.mean(),
+                     bus_j2_time_s=buses.j2_time_s.mean(), bus_j2_delay_s=buses.j2_delay_s.mean(),
+                     bus_e0_time_s=buses.e0_time_s.mean(), bus_e1_time_s=buses.e1_time_s.mean(),
+                     bus_e0_delay_s=buses.e0_delay_s.mean(), bus_e1_delay_s=buses.e1_delay_s.mean())
         for lane in range(3):
             r[f"lane{lane}_n"] = int(((served.type != "bus") & (served.final_lane == lane)).sum())
         rows.append(r)
