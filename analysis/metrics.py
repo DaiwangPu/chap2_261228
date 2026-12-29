@@ -146,7 +146,7 @@ def pairs(h, a, p):
     return r, b.reset_index()
 
 
-def time_balance(trips, w):
+def time_balance(trips, w, plans=None):
     """Integrate system time over the clock, then bridge it to the planned cohort."""
     start, end = w.warm, w.end
     p, e = trips.planned.to_numpy(), trips.exit.to_numpy()
@@ -157,12 +157,20 @@ def time_balance(trips, w):
     before = (p < start) & (e > start)
     hours = np.maximum(0.0, np.minimum(e, end) - np.maximum(p, start))
     incoming = hours[before].sum()
+    if plans is not None and len(trips) != len(plans):
+        # Unfinished background plans contribute zero inside the window.
+        # Keep those zero slots in manifest order so NumPy sums the same
+        # blocks as in a fully drained batch, including the last bit.
+        missing = ~plans.index.isin(trips.index)
+        require((plans.loc[missing, "planned_s"] >= end).all(), "Missing pre-cutoff trips")
+        hours = pd.Series(hours, index=trips.index).reindex(plans.index, fill_value=0.).to_numpy()
+    clock_s = hours.sum()
     outgoing = np.maximum(0.0, e[chosen] - end).sum()
     total = (e[chosen] - p[chosen]).sum()
     complete_s = (e[done] - p[done]).mean() if done.any() else np.nan
-    require(abs(hours.sum() - incoming + outgoing - total) <= 1e-6, "Time identity")
+    require(abs(clock_s - incoming + outgoing - total) <= 1e-6, "Time identity")
     return dict(
-        clock_vehicle_h=hours.sum() / 3600,
+        clock_vehicle_h=clock_s / 3600,
         pre_vehicle_h=incoming / 3600,
         post_vehicle_h=outgoing / 3600,
         n_pending_exit=int((chosen & ~done).sum()),
@@ -327,12 +335,12 @@ def behavior(case, p):
                 cutoff_observe=int((cut & inside(z.tick, p.warm * p.HZ, p.end * p.HZ)).sum()))
 
 
-def outcomes(case, t, h, a, pair, trace, base_trace, p):
+def outcomes(case, t, h, a, pair, trace, base_trace, p, plans=None):
     x = t[t.type != "bus"]
     social = h[h.type != "bus"]
     r = balance(x, p.warm, p.end)
     r.update(pair)
-    r.update(time_balance(t, p))
+    r.update(time_balance(t, p, plans))
     r.update(behavior(case, p))
     for key, sub in [("all", h), ("social", social)] + [(k, h[h.type == k]) for k in p.NAMES]:
         r.update(group_metrics(sub, key, p))

@@ -369,7 +369,7 @@ def narrate(raw, out, design, tables, figures):
         rows.append([g, num(a.runtime_min.mean()), num(a.runtime_min.min()), num(a.runtime_min.max()),
                      num(1000*a.runtime_s.sum()/a.ticks.sum())])
     doc.table(["组别", "平均每次（min）", "最短（min）", "最长（min）", "每步均摊（ms）"], rows)
-    doc.paragraph("单次耗时含 SUMO、控制器、运行期日志和遇到的首次编译。预热、统计、继续发车和排空均计入。"
+    doc.paragraph("单次耗时含 SUMO、控制器、运行期日志和遇到的首次编译。计时从预热开始，直到仿真实际结束。"
                   "不含建网和事后分析。并行运行时各次耗时有重叠。")
     if "manager_mean_ms" in audit:
         rows = []
@@ -398,8 +398,13 @@ def narrate(raw, out, design, tables, figures):
     doc.table(["组别", "借道发令", "确认借道", "自主返回完成", "清空发令", "清空完成"], rows)
     doc.paragraph("按发令时刻入窗并追踪最终状态，上表为全部清单合计。行为记录用于解释共享效果。"
                   "三个方案共用改进 MOBIL，组间差异不能单独识别改进 MOBIL 的增益。")
-    doc.paragraph(f"主窗结束后继续发车 {p.post} s，随后最多排空 {p.drain - p.post} s。"
-                  f"全部 {len(r)} 次运行共记录 {audit.plans.sum():,} 条全程计划，完成 {audit.exited.sum():,} 条。"
+    if p.STOP_AFTER_COHORT:
+        doc.paragraph(f"主窗后按原需求最多继续发车 {p.post} s。预热及主窗计划发车的全部车辆驶出 J3 后结束。"
+                      f"共核验目标行程 {audit.required.sum():,} 条，其中主窗 {audit.main_exited.sum():,} 条。"
+                      f"窗后背景计划有 {audit.unfinished_background.sum():,} 条未出段，包含尚未入网或尚未到达发车时刻的车辆。")
+    else:
+        doc.paragraph(f"主窗结束后继续发车 {p.post} s，随后最多排空 {p.drain - p.post} s。")
+    doc.paragraph(f"全部 {len(r)} 次运行共记录 {audit.plans.sum():,} 条全程计划，完成 {audit.exited.sum():,} 条。"
                   + (f"核对 {audit.frame_rows.sum():,} 行轨迹。" if cfg.CHECK_FRAMES else "本次未逐帧复核。"))
     if audit.pending_after_post.sum():
         doc.paragraph(f"有 {audit.pending_after_post.sum():,} 条主窗计划行程在停发后才出段。"

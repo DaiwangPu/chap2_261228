@@ -74,7 +74,7 @@ def extract(job):
         b["signed_guard_s"] = b.guard_s - guard
         b.loc[b.signed_guard_s.abs() <= p.EPS, "signed_guard_s"] = 0.0
         b["guard_added_s"] = b.signed_guard_s.clip(lower=0)
-        r, v = metrics.outcomes(case, t, h, a, pair, trace, base_trace, p)
+        r, v = metrics.outcomes(case, t, h, a, pair, trace, base_trace, p, plans)
         if marks is not None:
             require(np.allclose(b.j1_s, b.guard_s, atol=p.EPS, rtol=0), "公交 J1 时刻与独立轨迹不符")
             corridor.add_metrics(r, h, p)
@@ -88,11 +88,16 @@ def extract(job):
                  rate=p.SOCIAL_FLOW, warm=p.warm, observe=p.observe, warnings=len(warnings))
         # 兼容正式批次以实际断面位置命名的字段。
         r[f"bus_{p.CUTOFF:g}_added_s"] = r["bus_guard_added_s"]
-        audit = dict(plans=len(t), exited=run["observations"].get("exited", 0),
+        audit = dict(plans=len(plans), entered=run["entered"], exited=run["observations"].get("exited", 0),
+                     required=run.get("completion", {}).get("required", len(plans)),
+                     main_plans=int(plans.planned_s.between(p.warm, p.end, inclusive="left").sum()),
+                     main_exited=len(h), unfinished_background=len(plans)-len(t),
+                     skipped_long_checks=run["counts"].get("skipped_long_checks", 0),
                      last_s=run["last_tick"] / p.HZ,
                      frame_rows=run["counts"].get("frame_rows", 0), frames_checked=check_frames,
                      warnings=len(warnings), warnings_checked=sum(z["verified"] for z in warnings),
                      cutoff_total=r["cutoff_total"], pending_after_post=r["n_pending_after_post"])
+        require(audit["main_plans"] == audit["main_exited"], f"{case} 主窗行程不完整")
         audit.update(timing(case, run, p))
         audit.update(source_batch=source["name"], source_code=run["code"],
                      section_trips=len(t) if marks is not None else 0)

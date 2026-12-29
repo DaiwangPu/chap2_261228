@@ -80,6 +80,9 @@ class Records:
         self("issues", tick=tick, id=vid, issue=issue, detail=detail)
         self.counts["issue_" + issue] += 1
 
+    def samples_decisions(self, tick):
+        return tick % HZ == 0 and self.in_window(tick)
+
     def decisions(self, sim, ids, s, tick, q, rows, choices):
         # Save both reconstruction residuals on every valid candidate, all ticks.
         for col, label in ((m.ID_ERROR, "identity"), (m.STEP_ERROR, "first_step")):
@@ -89,7 +92,8 @@ class Records:
                 self.max_err[label + "_tick"] = tick
         self.counts["valid_direction_ticks"] += int(np.count_nonzero(rows[:, :, m.VALID] == 1))
         self.counts["invalid_direction_ticks"] += int(np.count_nonzero(rows[:, :, m.VALID] == 0))
-        if tick % HZ or not self.in_window(tick):
+        self.counts["skipped_long_checks"] += int(np.count_nonzero(rows[:, :, m.REASON] == m.SKIPPED_NONPOSITIVE))
+        if not self.samples_decisions(tick):
             return None
         eligible = np.flatnonzero(np.isfinite(rows[:, :, m.VALID]).any(axis=1))
         for i in eligible:

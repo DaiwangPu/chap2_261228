@@ -19,7 +19,9 @@ from .physics import (
  CONFIRM, DELTA_H, DELTA_L, GAIN_I0, GAIN_N0, GAIN_O0) = range(29)
 NCOL = 29
 LABELS = ("ok", "boundary", "gap", "instant_brake", "peak_brake", "movement_risk",
-          "unresolved", "overlap", "invalid_projection", "occupied", "not_candidate")
+          "unresolved", "overlap", "invalid_projection", "occupied", "not_candidate",
+          "skipped_nonpositive")
+SKIPPED_NONPOSITIVE = 11
 CANDIDATE, RIGHT = -1, 0
 
 
@@ -99,7 +101,8 @@ def verify_safety(s, traj, i, target, n, ln, o, lo):
 
 
 @njit(cache=True)
-def driver(s, tick, q, i, d, row):
+def driver(s, tick, keep, i, d, row, full_diagnostics):
+    q = keep[0]
     origin = int(s[i, SRC])
     lo, o = neighbours(q[0][0], q[2][0], i, origin)
     ln, n = neighbours(q[0][0], q[2][0], i, d)
@@ -162,11 +165,21 @@ def driver(s, tick, q, i, d, row):
     row[ID_ERROR], row[STEP_ERROR] = err, err0
     last = max(int(cont[3][i, CENTER]) + 1, int(cont[3][i, CLEAR])) + 1
     if row[BOUND] and row[SECURE] and (cont[3][i, CLEAR] < 0 or last > N):
+        # JL and all three driver scores above use only the original N steps.
+        # A nonpositive JL cannot win choose(). A forced exit from lane 0
+        # can still use this row. Keep those checks and every logged diagnosis.
+        if not full_diagnostics and origin != 0 and jl <= 0.0:
+            row[REASON] = SKIPPED_NONPOSITIVE
+            return
         extra = PERIOD - tick % PERIOD + GREEN * HZ
         cont = branch(s, tick, i, d, False, extra, False, 0, -1, False)
         last = max(int(cont[3][i, CENTER]) + 1, int(cont[3][i, CLEAR])) + 1
-        if last > N:
-            q = rollout(s, tick, extra, -1, -1, False)
+        if last > N and n >= 0:
+            # The unchanged scene and long horizon are identical for every
+            # candidate of this tick. Only the target follower needs this trace.
+            if len(keep) == 1:
+                keep.append(rollout(s, tick, extra, -1, -1, False))
+            q = keep[1]
     peak = base = ib = 0.0
     if n >= 0:
         ib = max(0.0, (before[n] - inst[1][1, n]) / DT)
@@ -204,9 +217,10 @@ def choose(rows, col):
 
 
 @njit(cache=True)
-def evaluate(s, tick, shared):
+def evaluate(s, tick, shared, full_diagnostics=True):
     """All intentions are computed before any manager reserves a gap."""
     q = rollout(s, tick, N, -1, -1, False)
+    keep = [q]  # tick-local, never reused after a TraCI update
     scores = np.full((len(s), 3, NCOL), np.nan)
     choices = np.full((len(s), 3), -1, np.int32)
     for i in range(len(s)):
@@ -214,7 +228,7 @@ def evaluate(s, tick, shared):
             continue
         for d in range(3):
             if abs(int(s[i, SRC]) - d) == 1 and (d != 0 or shared):
-                driver(s, tick, q, i, d, scores[i, d])
+                driver(s, tick, keep, i, d, scores[i, d], full_diagnostics)
         choices[i, 0] = choose(scores[i], J0)
         choices[i, 1] = choose(scores[i], JH)
         choices[i, 2] = choose(scores[i], JL)

@@ -7,6 +7,7 @@ import numpy as np
 
 from . import fingerprint, mobil
 from config import DT, HZ, NAMES, PROGRESS_S, VEHICLE_PROFILE
+from .completion import Completion
 from .controller import Manager
 from .monitor import Monitor
 from .records import Records
@@ -26,6 +27,7 @@ def simulate(folder, group, rows, window, progress=True):
     manager = Manager(group, log)
     durations = np.empty((window.limit * HZ, 3), dtype=np.float64)
     planned = len(rows)
+    completion = Completion(rows, window)
     seed = inputs["seed"]
     source = fingerprint()
     print(f"START seed={seed} group={group} n={planned}", flush=True)
@@ -36,7 +38,7 @@ def simulate(folder, group, rows, window, progress=True):
                 new, ended, states = sim.step(tick)
                 ids, s = observed.observe(tick, sim, new, ended, states)
                 t1 = time.perf_counter()
-                q, scores, choices = mobil.evaluate(s, tick, group != "A")
+                q, scores, choices = mobil.evaluate(s, tick, group != "A", log.samples_decisions(tick))
                 t2 = time.perf_counter()
                 hold = log.decisions(sim, ids, s, tick, q, scores, choices)
                 observed.sample_hold(hold)
@@ -54,10 +56,11 @@ def simulate(folder, group, rows, window, progress=True):
                     print(f"  {seed}/{group} t={tick/HZ:.0f}s active={len(ids)} "
                           f"entered={len(observed.trips)} sent={observed.seq} "
                           f"issues={log.counts['issues']} wall={time.perf_counter()-start:.1f}s", flush=True)
-                if tick >= window.end * HZ and not ids and len(observed.trips) == planned:
+                if completion.update(tick, ended):
                     break
         manager.finish(tick)
         observed.finish(tick, rows)
+        scope = completion.verify(tick, observed.trips, rows)
     except BaseException as error:
         dump(path / "failure.json", {"tick":locals().get("tick"), "type":type(error).__name__,
              "error":str(error), "seed":seed, "group":group, "code":source})
@@ -76,14 +79,14 @@ def simulate(folder, group, rows, window, progress=True):
                             p99_ms=float(np.quantile(ms, .99)), max_ms=float(ms.max()),
                             over_step=int(np.count_nonzero(ms > 1000*DT)), n=len(ms))
     summary = dict(group=group, seed=seed, profile=VEHICLE_PROFILE, planned=planned, entered=len(observed.trips),
-                   last_tick=tick, runtime_s=round(elapsed, 3), timing=timing,
+                   last_tick=tick, runtime_s=round(elapsed, 3), timing=timing, completion=scope,
                    counts=dict(log.counts), observations=dict(observed.counts),
                    max_speed_mps=dict(zip(NAMES, observed.max_speed)),
                    launch_x_max=observed.latest, residual=log.max_err, code=source,
                    manifest=sha(folder / "manifest.csv"), demand=sha(folder / "flow.rou.xml"),
                    config=sha(path / "case.sumocfg"))
     dump(path / "run.json", summary)
-    print(f"END {seed}/{group} exited={observed.counts['exited']}/{planned} "
+    print(f"END {seed}/{group} required={completion.required} exited={observed.counts['exited']}/{planned} "
           f"sent={observed.seq} confirmed={log.counts['attempt_confirmed']} "
           f"issues={log.counts['issues']} wall={summary['runtime_s']}s", flush=True)
     if log.counts["issues"] or max(log.max_err["identity"], log.max_err["first_step"]) > 1e-8:

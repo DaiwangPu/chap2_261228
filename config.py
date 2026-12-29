@@ -23,7 +23,8 @@ BUS_KMH = 40.0                   # 公交期望速度与上限，km/h
 WARM_UP = 900                    # 预热，s
 OBSERVE = 3600                   # 主统计窗长度，s
 POST_DEMAND = 2160               # 主窗后仍按同样需求发车，s
-DRAIN = 3600                     # 停发后最长排空时间，s。到时仍未完成则明确报错
+DRAIN = 3600                     # 停发后最长跟踪时间，s。到时仍未完成则明确报错
+STOP_AFTER_COHORT = True         # 预热和主窗计划车辆全部驶出 J3 后结束。False 等整份清单排空
 CYCLE = 90                       # 周期，s，t=0 从绿灯开始
 GREEN = 36                       # 绿灯，s
 YELLOW = 3                       # 黄灯，s，红灯为剩余时间
@@ -190,6 +191,7 @@ def validate():
     _need(all(type(x) is bool for x in (CHECK_FRAMES, OPEN_REPORT)), "CHECK_FRAMES、OPEN_REPORT")
     if RUN_MODE == "analyze":
         return
+    _need(type(STOP_AFTER_COHORT) is bool, "STOP_AFTER_COHORT 应为 True 或 False")
     _positive_integers(OBSERVE=OBSERVE, DRAIN=DRAIN, THAW_CHECKS=THAW_CHECKS, PROGRESS_S=PROGRESS_S)
     if CANDIDATES is not None:
         _positive_integers(CANDIDATES=CANDIDATES)

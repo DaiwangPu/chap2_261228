@@ -64,12 +64,14 @@ WARM_UP = 900
 OBSERVE = 3600
 POST_DEMAND = 2160
 DRAIN = 3600
+STOP_AFTER_COHORT = True
 ```
 
 | 想改变的内容 | 字段及单位 | 提醒 |
 |---|---|---|
 | 社会车流量与 CAV 渗透率 | `SOCIAL_FLOW` 辆/h，`CAV_SHARE` 在 0 至 1 之间 | 两条普通车道合计，指数到达间隔。实际计划数随种子波动 |
 | 公交频率 | `BUS_HEADWAY` 秒 | 班次率为 3600 除以间隔。80 s 对应 45 班/h |
+| 结束条件 | `STOP_AFTER_COHORT` | 默认 `True` 跟踪预热和主窗内的计划车辆到 J3。设为 `False` 可恢复整份清单全部出段再结束的方式 |
 | 重复数与运行速度 | `SEEDS`、`JOBS` | 一个进程处理一份种子的三组。内存紧张可降到 1 或 2 个进程 |
 | 限速及异质性 | `SOCIAL_KMH`、`BUS_KMH`、`HDV_SIGMA`、`HDV_DEV` | 两类社会车都受硬上限约束。HDV 速度因子按车抽一次，超过 1 的部分封顶，三组复用 |
 | 信号与路段 | `CYCLE`、`GREEN`、`YELLOW` 秒，`E0_LENGTH`、`E1_LENGTH`、`E2_LENGTH` 米 | 信号默认 90 / 36 / 3 s，红灯 51 s。`CUTOFF`、`LINE`、`EXIT` 为三段长度累加得到的 J1、J2、J3 坐标 |
@@ -92,7 +94,7 @@ POST_DEMAND = 4500
 DRAIN = 10800
 ```
 
-每个种子（6200 至 6204）运行 A、B、C 三组。CAV 比例为 50%，公交每 40 秒发一班。C 组不限制每步详审数量，每步最多批准 1 辆。预热 900 秒，主统计窗为 [900, 4500) 秒。窗后按同样的需求继续发车至 9000 秒，停发后最多再用 10800 秒排空。排空可能耗时较长，程序会在所有计划车辆驶出后结束仿真。
+每个种子（6200 至 6204）运行 A、B、C 三组。CAV 比例为 50%，公交每 40 秒发一班。C 组不限制每步详审数量，每步最多批准 1 辆。预热 900 秒，主统计窗为 [900, 4500) 秒。发车计划排到 9000 秒前，仿真上限为 19800 秒。默认在所有计划时刻早于 4500 秒的车辆驶出 J3 后结束。若需观察背景车全部驶出，另设 `STOP_AFTER_COHORT = False`。
 
 ### 重新分析已有批次
 
@@ -121,6 +123,7 @@ CHECK_FRAMES = True
 
 - 公交、CAV、HDV 分别采用 IDM、ACC、Krauss。HDV 只在普通车道由 SUMO 自主换道。CAV 和 HDV 的 `lcKeepRight = 0`、`lcSpeedGainRight = 1`。
 - CAV 使用 TraCI 换道模式 512。Python 先计算换道意愿，再做安全校核和借道审批。改进 MOBIL 在连续横移期间比较本车、新旧后车的预测位移变化。原始 MOBIL 分数作为诊断记录保留。
+- 每步都计算原有三个得分和方向选择。需要延长安全预测时，同一时步内有目标后车的候选共用一份保持原状的长轨迹。每个换道方案仍单独预测。普通车道上改进得分 `JL ≤ 0` 的方向不会被自主选中，在不记录明细的时步可省去这段延长预测。主窗每秒的诊断采样和公交道上可能触发清空的车辆保留完整检查，跳过的方向不能被当作已通过安全检查。
 - CAV 自愿从公交道并回时只检查安全、边界和同一时刻的冲突。清空指令未完成，车辆继续行驶并在后续状态下重新判断。按发令和按实际完成分开计数。
 - J1 是连续换道的完成边界。E0 内没有额外的固定禁换道区。CAV 在预测中检查剩余距离、横移和车身摆正。HDV 由 SUMO 自主选择换道，仿真接口仅在按当时速度、速度上限与车身余量无法保证在 J1 前完成新动作时，临时限制新发起的动作。减速后空间重新足够就恢复原模式，不指定 HDV 的目标车道。E1、E2 通过车道权限禁止左右换道。每步仍检查越界横移。
 - 固定三车道结构、跟驰模型种类、接口常量及自动推导量在配置下半部列出。若以后更换跟驰模型或车道数，还需要同步调整建网、预测和 TraCI 核验逻辑。
@@ -162,7 +165,7 @@ CHECK_FRAMES = True
 |---|---|
 | `raw/design.json`、`raw/config.py`、`raw/source.zip` | 实际设置、运行时配置副本和源码快照 |
 | `raw/s种子/manifest.csv` | 三组共用的计划清单，含预热和统计后发车 |
-| `raw/s种子/组别/trips.csv` | 每车的计划、实际入网、过线、出段时刻，停车次数、速度因子、借道行驶距离等 |
+| `raw/s种子/组别/trips.csv` | 保留整份清单。未入网的背景车没有实际入网时刻，在途背景车没有出段时刻。主窗逐车统计读取 `analysis/vehicles.csv.gz` |
 | `actions.csv`、`requests.csv.gz`、`clearance.csv.gz` | 实际指令、借道审批、清空复核。时间列 `tick` 与 `t_c` 等除以 `HZ` 得到秒 |
 | `bus.csv.gz`、`traffic.csv.gz`、`frames.bin.gz` | 公交逐步轨迹、主窗排队记录和全量压缩轨迹。最后一个用 `sharing.archive.read_frames` 分块读 |
 | `times_s.npy`、`analysis/audit.csv` | 前者为单次运行的三列逐步耗时，单位秒，依次为整步、改进 MOBIL、动作选择。后者记录各次总耗时及主窗分项统计，旧批次只有总耗时 |
@@ -178,7 +181,10 @@ CHECK_FRAMES = True
 
 ## 5. 统计口径和结论边界
 
-- 默认仿真时钟从 0 开始。前 900 s 预热，主窗为 **[900, 4500) s**。主窗结束后继续发车至 6660 s，随后最多再排空 3600 s。未完成排空时停止汇总并记录错误。
+- 默认仿真时钟从 0 开始，前 900 s 预热，主窗为 **[900, 4500) s**。结束条件按计划发车时刻判断，包含预热期车辆和主窗结束时仍在入口排队的车辆。即使路上暂时没有车，也须等到主窗结束且全部目标车实际驶出 J3。计划时刻恰好为 4500 s 的车属于窗后背景车。
+- 主窗之后按同一发车方式和控制规则继续运行。默认计划排到 6660 s 前，随后最多排空 3600 s。任一必需车辆未在上限前完成都会报错。旧批次缺少 `STOP_AFTER_COHORT` 时仍按全清单校验。
+- `analysis/audit.csv` 中 `plans` 是完整计划数，`required` 是按结束条件必须驶出的车辆数，`entered` 和 `exited` 分别是实际入网数与驶出数。核对 `main_plans = main_exited`。允许未完成的 `unfinished_background` 只含窗后计划。`skipped_long_checks` 是省去的延长检查次数，同一辆车可在多个时步出现。
+- 结束时在途的背景车在 `tripinfo.xml` 中可能有 `arrival="-1.00"`，尚未完成的背景车换道在 `actions.csv` 中记作 `truncated`。分析会逐车核对到达及在途记录。全程轨迹行数、审核次数和日志数量随结束时刻变化，比较共享效果时使用相同主窗和配对清单。
 - `flow_social` 统计主窗内实际越过停止线的社会车，按窗口时长折算为辆/h。它包含预热时段计划、主窗才过线的车。车辆守恒关系为主窗过线数等于计划数加窗初未过线存量减窗末未过线存量。
 - **两类车辆均以 E0＋E1 为主。** 逐车表按计划发车时刻 `planned` 入窗，过线晚于窗末也保留。J1 和 J2 分别按车头首次经过 900、1000 m 的相邻两帧线性插值。J1 时刻记为 `j1_s`，J2 时刻记为 `cross`。速度、步长和长度均取自原批次。
 - **分开看路内与入口。** `entry` 为实际入网时刻 `depart` 减 `planned`，`e0` 为 `j1_s − depart`，`e1` 为 `cross − j1_s`，含信号等待。`j2_road` 为 E0＋E1 纯路内时间，`j2` 为计划发车至 J2 的总时间，等于入口等待加路内时间。`e0_with_wait` 为计划发车至 J1。汇总示例为 `social_j2_road_time_s`、`social_j2_time_s`、`bus_j2_delay_s`。
@@ -197,7 +203,7 @@ CHECK_FRAMES = True
 | 需求、信号与路网 | [sharing/scene.py](sharing/scene.py)、[sharing/batch.py](sharing/batch.py) |
 | 车辆物理预测和改进 MOBIL | [sharing/physics.py](sharing/physics.py)、[sharing/mobil.py](sharing/mobil.py) |
 | 公交保护和准入清空 | [sharing/controller.py](sharing/controller.py)、[sharing/policy.py](sharing/policy.py)、[sharing/local.py](sharing/local.py)、[sharing/priority.py](sharing/priority.py) |
-| 逐步仿真及实际执行 | [sharing/simulation.py](sharing/simulation.py)、[sharing/sumo_io.py](sharing/sumo_io.py)、[sharing/monitor.py](sharing/monitor.py) |
+| 逐步仿真及实际执行 | [sharing/simulation.py](sharing/simulation.py)、[sharing/completion.py](sharing/completion.py)、[sharing/sumo_io.py](sharing/sumo_io.py)、[sharing/monitor.py](sharing/monitor.py) |
 | 结果统计和展示 | [analysis/data.py](analysis/data.py)、[analysis/corridor.py](analysis/corridor.py)、[analysis/metrics.py](analysis/metrics.py)、[analysis/study.py](analysis/study.py)、[analysis/report.py](analysis/report.py)、[analysis/figures.py](analysis/figures.py) |
 
 - 新批次自动保存配置副本和源代码。要追溯某一次运行，优先读当批 `raw/design.json` 和 `raw/config.py`，不要用后来已修改的配置解释旧数据。

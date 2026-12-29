@@ -95,9 +95,11 @@ def run_seed(raw, seed, code, progress):
         if fingerprint() != code or any(scene.sha(folder / p) != v for p, v in inputs["sha256"].items()):
             raise RuntimeError(f"s{seed} 的输入、配置或模型在运行中发生了修改。")
         r = simulate(folder, group, rows, w, progress=progress)
-        if r["observations"].get("exited", 0) != len(rows):
-            raise RuntimeError(f"s{seed}/{group} 未完全排空，请核查 DRAIN。")
-        reports.append(dict(seed=seed, group=group, status="ok", exited=len(rows),
+        exited = r["observations"].get("exited", 0)
+        required = r["completion"]["required"]
+        if not required <= exited <= len(rows):
+            raise RuntimeError(f"s{seed}/{group} 实际到达数与目标行程不符")
+        reports.append(dict(seed=seed, group=group, status="ok", exited=exited, required=required,
                             runtime_s=r["runtime_s"], end_s=r["last_tick"] / cfg.HZ, finished_utc=stamp()))
     return reports
 

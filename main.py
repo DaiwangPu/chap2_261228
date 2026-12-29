@@ -62,8 +62,9 @@ def main():
         print(f"SUMO 目录  {home}\n计划 {len(cfg.SEEDS)} 个种子 × 3 组，"
               f"社会车 {cfg.SOCIAL_FLOW:g} 辆/h，CAV {cfg.CAV_SHARE:.1%}，"
               f"公交间隔 {cfg.BUS_HEADWAY:g} s")
+        scope = "预热和主窗计划车辆" if cfg.STOP_AFTER_COHORT else "全清单车辆"
         print(f"预热 {w.warm} s，统计 [{w.warm}, {w.end}) s，"
-              f"持续到达至 {w.demand_end} s，排空截止 {w.limit} s。", flush=True)
+              f"计划到达至 {w.demand_end} s，{scope}全部驶出后结束，最迟 {w.limit} s。", flush=True)
         if cfg.RUN_MODE == "check":
             print("配置、Python 依赖和 SUMO 安装文件已检查。未调用仿真程序，未生成批次。")
             return

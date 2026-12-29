@@ -72,6 +72,7 @@ def source_raw(raw, p, group):
 
 def parameters(design):
     p = SimpleNamespace(**design["design"], **design["window"])
+    p.STOP_AFTER_COHORT = getattr(p, "STOP_AFTER_COHORT", False)
     p.end = p.warm + p.observe
     p.post = design["post_demand_s"]
     p.demand_end = p.end + p.post
@@ -120,7 +121,28 @@ def read_plans(folder, seed, design, p):
     return plans, meta["sha256"]
 
 
-def verify_arrivals(case, t, p):
+def check_completion(case, t, plans, p, r):
+    """Validate the full manifest before selecting completed trips for analysis."""
+    entered, finished = t.depart.notna(), t.exit.notna()
+    required = plans.planned_tick < p.end * p.HZ if p.STOP_AFTER_COHORT else pd.Series(True, index=t.index)
+    missing = t.index[required & ~finished]
+    require(not len(missing), f"{case} 目标行程未完成 {len(missing)} 辆 {list(missing[:5])}")
+    require((~finished | entered).all() and (~t.cross.notna() | entered).all()
+            and entered.sum() == r["entered"] and finished.sum() == r["observations"].get("exited", 0)
+            and p.end * p.HZ <= r["last_tick"] <= p.limit * p.HZ,
+            f"{case} 入网、到达记录或终止时刻不符")
+    if p.STOP_AFTER_COHORT or "completion" in r:
+        expected = dict(mode="cohort" if p.STOP_AFTER_COHORT else "full", required=int(required.sum()),
+                        background_planned=int((~required).sum()))
+        last = max(p.end * p.HZ, t.loc[required, "exit_tick"].max())
+        require(r.get("completion") == expected and last == r["last_tick"]
+                and finished.equals(t.exit_tick.notna())
+                and (t.loc[finished, "exit_tick"] <= last).all()
+                and (t.loc[entered, "depart"] * p.HZ < last).all(), f"{case} 完成范围或结束时步异常")
+    return entered, finished
+
+
+def verify_arrivals(case, t, p, unfinished):
     """TraCI delivers arrivals after the step that TripInfo labels with its starting time."""
     require({"exit_tick", "last_x"} <= set(t.columns), f"{case} 缺少 E2 到达记录")
     require(np.allclose(t.exit_tick / p.HZ, t.exit, atol=p.EPS, rtol=0)
@@ -128,15 +150,25 @@ def verify_arrivals(case, t, p):
             and (t.last_x <= p.EXIT + p.EPS).all()
             and (p.EXIT - t.last_x <= t.desired_speed * p.DT + p.ARRIVAL_EPS + p.EPS).all(),
             f"{case} 终点到达事件与最后一次车辆位置不符")
-    observed = {}
+    observed, pending = {}, set()
     for _, node in ET.iterparse(case / "tripinfo.xml", events=("end",)):
         if node.tag != "tripinfo":
             continue
         vid = node.get("id")
-        require(vid not in observed and not node.get("vaporized"), f"{case}/{vid} 非正常到达")
-        observed[vid] = (float(node.get("arrival")), node.get("arrivalLane"), float(node.get("arrivalPos")))
+        require(vid not in observed and vid not in pending, f"{case}/{vid} TripInfo 重复")
+        when = float(node.get("arrival"))
+        if when < 0:
+            # SUMO writes vehicles still on the network with vaporized="" or "end".
+            require(when == -1 and vid in unfinished and node.get("vaporized", "") in ("", "end")
+                    and abs(float(node.get("depart")) - unfinished[vid]) <= p.EPS,
+                    f"{case}/{vid} 未完成记录与在途背景车不符")
+            pending.add(vid)
+        else:
+            require(not node.get("vaporized"), f"{case}/{vid} 非正常到达")
+            observed[vid] = (when, node.get("arrivalLane"), float(node.get("arrivalPos")))
         node.clear()
-    require(t.index.is_unique and set(observed) == set(t.index), f"{case} 出段清单与 TripInfo 不一致")
+    require(t.index.is_unique and set(observed) == set(t.index) and pending == set(unfinished),
+            f"{case} 出段清单或在途车辆与 TripInfo 不一致")
     for row in t.itertuples():
         when, lane, pos = observed[row.Index]
         require(lane == f"E2_{row.final_lane}" and abs(pos - p.E2_LENGTH) < p.EPS
@@ -158,17 +190,25 @@ def read_case(case, p, seed, design, plans, hashes):
             and max(r["residual"]["identity"], r["residual"]["first_step"]) <= 1e-8,
             f"{case} 记录车道、跟驰或轨迹问题，请查看 issues.csv 和 run.json")
     t = pd.read_csv(case / "trips.csv", index_col="id", float_precision="round_trip")
-    require(len(t) == len(plans) == r["planned"] == r["entered"] == r["observations"].get("exited", 0)
+    require(len(t) == len(plans) == r["planned"]
             and t.index.equals(plans.index) and t.type.equals(plans.type)
             and t.lane.equals(plans.initial_lane), f"{case} 计划与实际车辆未全部一一配对")
-    for observed, supplied in ((t.planned, plans.planned_s), (t.speed_factor, plans.speed_factor),
-                               (t.desired_speed, plans.desired_speed)):
-        require(np.allclose(observed, supplied, atol=p.EPS, rtol=0), f"{case} 发车或速度参数不匹配")
+    entered, finished = check_completion(case, t, plans, p, r)
+    require(np.allclose(t.planned, plans.planned_s, atol=p.EPS, rtol=0), f"{case} 计划时刻不匹配")
+    unfinished = t.loc[entered & ~finished, "depart"].to_dict()
+    t = t.loc[entered]
+    if "verified_vehicles" in runtime:
+        require(runtime["verified_vehicles"] == len(t), f"{case} 入网核验数量不符")
+    for name in ("speed_factor", "desired_speed"):
+        require(np.allclose(t[name], plans.loc[entered, name], atol=p.EPS, rtol=0), f"{case} 车辆速度参数不匹配")
     expected = np.where(t.type.eq("bus"), p.BUS_V, p.V * np.minimum(1.0, t.speed_factor))
     require(t.speed_factor.between(*p.HDV_FACTOR_BOUNDS).all()
             and t.loc[t.type != "hdv", "speed_factor"].eq(1).all()
             and np.allclose(t.desired_speed, expected, atol=p.EPS, rtol=0), f"{case} 限速或速度因子不一致")
-    require((t.planned <= t.depart + p.EPS).all() and (t.depart <= t.cross).all()
+    require((t.planned <= t.depart + p.EPS).all(), f"{case} 车辆提前入网")
+    entered_types = t.type.value_counts()
+    t = t.loc[t.exit.notna()].copy()
+    require((t.depart <= t.cross).all()
             and (t.cross < t.exit).all() and (t.exit <= p.limit).all()
             and t.phase.isin(["G", "y"]).all() and t.final_lane.isin([0, 1, 2]).all(),
             f"{case} 存在未出段或过线异常的车辆，请查看 trips.csv 和 DRAIN 设置")
@@ -176,11 +216,15 @@ def read_case(case, p, seed, design, plans, hashes):
             and (t.loc[t.type == "hdv", "final_lane"] != 0).all()
             and (case.name != "A" or (t.loc[t.type != "bus", "final_lane"] != 0).all()),
             f"{case} 出段车道权限异常")
+    for col in ("stops", "final_lane", "exit_tick"):
+        if col in t:
+            require(t[col].mod(1).eq(0).all(), f"{case} 非整数 {col}")
+            t[col] = t[col].astype("int64")
     if p.terminal_event:
         require(runtime.get("signal") == p.TLS_ID, f"{case} 信号灯应位于 J2")
-        verify_arrivals(case, t, p)
+        verify_arrivals(case, t, p, unfinished)
     for k, name in enumerate(p.NAMES):
-        count = int((t.type == name).sum())
+        count = int(entered_types.get(name, 0))
         if count:
             v = runtime["types"][name]
             require(v["Count"] == count and v["CarFollowModel"] == p.FOLLOW_MODEL[k]
