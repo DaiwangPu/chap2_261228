@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>公交道共享效果 · @@TITLE@@</title>
+<style>
+:root{--fg:#173347;--muted:#52687a;--teal:#007168;--border:#d7e2e5;--soft:#edf4f3;--bg:#f3f6f7}
+*{box-sizing:border-box}body{margin:0;color:var(--fg);background:var(--bg);font:16px/1.7 "Microsoft YaHei","PingFang SC",sans-serif}
+main,header>div,nav>div{max-width:1100px;margin:auto;padding:0 22px}
+header{background:#12344a;color:white;padding:27px 0 30px}header p{color:#d8e7ec;line-height:1.8;margin:3px 0}
+h1{font-size:clamp(24px,4vw,36px);margin:2px 0;letter-spacing:1px}small{color:#95e0d8;overflow-wrap:anywhere}
+nav{background:white;position:sticky;top:0;z-index:1;border-bottom:1px solid var(--border)}
+nav div{display:flex;gap:23px;overflow:auto;white-space:nowrap}nav a{padding:13px 0;font-weight:600;text-decoration:none}
+a{color:var(--teal);text-underline-offset:4px}a:hover{color:#b65728}
+section{margin:18px 0;padding:20px 26px;border:1px solid var(--border);border-radius:12px;background:white;scroll-margin-top:70px}
+h2{font-size:21px;margin:0 0 12px}p{margin:10px 0;overflow-wrap:anywhere}
+.grid{overflow-x:auto}table{font-size:14px;width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;white-space:nowrap}
+td,th{text-align:right;padding:8px 12px;border-bottom:1px solid #e4ecef}th{background:var(--soft)}th:first-child,td:first-child{text-align:left}
+tr:hover td{background:#f4f9f9}
+figure{margin:22px 0 12px}figure img{width:100%;max-width:855px;display:block;margin:auto}
+figcaption{font-size:14px;color:var(--muted);text-align:center}
+.tools{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:12px 0}
+label{font-size:14px;color:var(--muted)}
+input,select,button{display:block;padding:8px 12px;font:inherit;font-size:15px;border:1px solid #b8cbcd;border-radius:6px;color:var(--fg);background:white}
+button{cursor:pointer;color:white;background:var(--teal);border-color:var(--teal)}
+button:disabled{opacity:.4;cursor:default}button:focus-visible,a:focus-visible{outline:3px solid #d78a32;outline-offset:2px}
+#match{color:var(--teal);font-weight:600}#files a{display:inline-block;margin:4px 19px 4px 0}
+@media(max-width:640px){main,header>div,nav>div{padding:0 12px}section{padding:15px 12px}body{font-size:15px}nav div{gap:16px}td,th{padding:7px}}
+@media print{nav,.tools{display:none}body{background:white;font-size:11pt}header{background:white;color:var(--fg)}header p,small{color:var(--fg)}section{border:0;padding:0}figure,table{break-inside:avoid}td,th{font-size:9pt;padding:4px}}
+</style>
+</head>
+<body>
+<header><div><small>配对实验　/　@@TITLE@@</small><h1>公交专用车道共享效果</h1><p>@@SUBTITLE@@</p></div></header>
+<nav><div><a href="#overview">核心比较</a><a href="#road">道路效率</a><a href="#bus">公交影响</a><a href="#lookup">逐车查询</a><a href="#checks">运行核查</a><a href="#files">数据文件</a></div></nav>
+<main>
+@@BODY@@
+<section id="lookup"><h2>同一辆车在三组中的行程</h2>
+<p>按计划发车时刻入窗。先选种子，再输入车辆编号或编号片段，每次显示一辆车的 A、B、C 三条记录。时间单位为秒。</p>
+<div class="tools">
+<label>随机种子<select id="seed"></select></label>
+<label>车型<select id="kind"><option value="">全部</option><option value="bus">公交</option><option value="cav">CAV</option><option value="hdv">HDV</option></select></label>
+<label>车辆编号<input id="vid" placeholder="b 或 s 开头" size="14" autocomplete="off"></label>
+<button id="prev">上一辆</button><button id="next">下一辆</button><button id="maxbus">公交最大延误</button>
+</div>
+<p aria-live="polite" id="match"></p>
+<div class="grid"><table><thead><tr><th>组别</th><th>入网</th><th>等待</th><th>过线</th><th>出段</th><th>全程耗时</th><th>过线差（相对 A）</th><th>停车次数</th><th>出段车道</th></tr></thead><tbody id="result"></tbody></table></div>
+<p>过线差保留正负号。公交新增延误只取正值。车道 0 是公交道，1、2 是普通车道。表内数值四舍五入显示，计算以原始精度为准。</p></section>
+<section id="files"><h2>数据文件</h2>@@FILES@@</section>
+</main>
+<script type="application/json" id="dataset">@@DATA@@</script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id);
+const data=JSON.parse($("dataset").textContent);
+const seeds=Object.keys(data);
+const names={bus:"公交",cav:"CAV",hdv:"HDV"};
+const f=x=>Number(x).toFixed(4);
+let list=[],i=0,peak=null,best=-Infinity;
+for(const key of seeds) {
+  $("seed").add(new Option(key,key));
+  for(const r of data[key]) {
+    if(r[1]!=="bus") continue;
+    const loss=Math.max(r[4][1],r[5][1])-r[3][1];
+    if(loss>best){best=loss; peak=[key,r[0]];}
+  }
+}
+function show(){
+  const row=list[i];
+  $("prev").disabled=i===0;
+  $("next").disabled=i+1>=list.length;
+  $("result").replaceChildren();
+  if(!row){$("match").textContent="当前筛选条件下没有车辆。";return;}
+  $("match").textContent=(i+1)+" / "+list.length+"　"+row[0]+"　"+names[row[1]]+"　计划发车 "+f(row[2])+" s";
+  for(let j=0;j<3;j++){
+    const [depart,cross,exit,stops,lane]=row[j+3],tr=document.createElement("tr");
+    for(const value of ["ABC"[j],f(depart),f(depart-row[2]),f(cross),f(exit),f(exit-row[2]),f(cross-row[3][1]),stops,lane]){
+      const td=document.createElement("td");td.textContent=value;tr.append(td);
+    }
+    $("result").append(tr);
+  }
+}
+function filter(){
+  const kind=$("kind").value,term=$("vid").value.trim().toLowerCase();
+  list=(data[$("seed").value]||[]).filter(r=>(!kind||r[1]===kind)&&r[0].includes(term));i=0;show();
+}
+function jump(){
+  if(peak){$("seed").value=peak[0];$("vid").value=peak[1];$("kind").value="bus";}
+  filter();
+}
+$("seed").onchange=filter;$("kind").onchange=filter;$("vid").oninput=filter;
+$("next").onclick=()=>{if(i+1<list.length){i++;show();}};
+$("prev").onclick=()=>{if(i>0){i--;show();}};
+$("maxbus").disabled=!peak;$("maxbus").onclick=jump;
+filter();
+</script>
+</body>
+</html>

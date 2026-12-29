@@ -1,0 +1,42 @@
+<?xml version='1.0' encoding='utf-8'?>
+<net xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" version="1.20" junctionCornerDetail="5" limitTurnSpeed="5.500000" xsi:noNamespaceSchemaLocation="http://sumo.dlr.de/xsd/net_file.xsd">
+  <location netOffset="0.000000,0.000000" convBoundary="0.000000,0.000000,1100.000000,0.000000" origBoundary="0.000000,0.000000,1100.000000,0.000000" projParameter="!" />
+  <edge id="E0" from="J0" to="J1" priority="1">
+    <lane id="E0_0" index="0" allow="bus" speed="13.88888888888889" length="900.000000" width="3.500000" shape="0.000000,-8.750000 900.000000,-8.750000" />
+    <lane id="E0_1" index="1" allow="passenger custom1" speed="13.88888888888889" length="900.000000" width="3.500000" shape="0.000000,-5.250000 900.000000,-5.250000" />
+    <lane id="E0_2" index="2" allow="passenger custom1" speed="13.88888888888889" length="900.000000" width="3.500000" shape="0.000000,-1.750000 900.000000,-1.750000" />
+  </edge>
+  <edge id="E1" from="J1" to="J2" priority="1">
+    <lane id="E1_0" index="0" allow="bus" speed="13.88888888888889" length="100.000000" width="3.500000" shape="900.000000,-8.750000 1000.000000,-8.750000" changeLeft="ignoring" changeRight="ignoring" />
+    <lane id="E1_1" index="1" allow="passenger custom1" speed="13.88888888888889" length="100.000000" width="3.500000" shape="900.000000,-5.250000 1000.000000,-5.250000" changeLeft="ignoring" changeRight="ignoring" />
+    <lane id="E1_2" index="2" allow="passenger custom1" speed="13.88888888888889" length="100.000000" width="3.500000" shape="900.000000,-1.750000 1000.000000,-1.750000" changeLeft="ignoring" changeRight="ignoring" />
+  </edge>
+  <edge id="E2" from="J2" to="J3" priority="1">
+    <lane id="E2_0" index="0" allow="bus" speed="13.88888888888889" length="100.000000" width="3.500000" shape="1000.000000,-8.750000 1100.000000,-8.750000" changeLeft="ignoring" changeRight="ignoring" />
+    <lane id="E2_1" index="1" allow="passenger custom1" speed="13.88888888888889" length="100.000000" width="3.500000" shape="1000.000000,-5.250000 1100.000000,-5.250000" changeLeft="ignoring" changeRight="ignoring" />
+    <lane id="E2_2" index="2" allow="passenger custom1" speed="13.88888888888889" length="100.000000" width="3.500000" shape="1000.000000,-1.750000 1100.000000,-1.750000" changeLeft="ignoring" changeRight="ignoring" />
+  </edge>
+  <tlLogic id="J2" type="static" programID="0" offset="0">
+    <phase duration="36" state="GGG" />
+    <phase duration="3" state="yyy" />
+    <phase duration="51" state="rrr" />
+  </tlLogic>
+  <junction id="J0" type="dead_end" x="0.000000" y="0.000000" incLanes="" intLanes="" shape="0.000000,0.000000 0.000000,-10.500000" />
+  <junction id="J1" type="priority" x="900.000000" y="0.000000" incLanes="E0_0 E0_1 E0_2" intLanes="" shape="900.000000,0.000000 900.000000,-10.500000 900.000000,0.000000">
+    <request index="0" response="000" foes="000" />
+    <request index="1" response="000" foes="000" />
+    <request index="2" response="000" foes="000" />
+  </junction>
+  <junction id="J2" type="traffic_light" x="1000.000000" y="0.000000" incLanes="E1_0 E1_1 E1_2" intLanes="" shape="1000.000000,0.000000 1000.000000,-10.500000 1000.000000,0.000000">
+    <request index="0" response="000" foes="000" />
+    <request index="1" response="000" foes="000" />
+    <request index="2" response="000" foes="000" />
+  </junction>
+  <junction id="J3" type="dead_end" x="1100.000000" y="0.000000" incLanes="E2_0 E2_1 E2_2" intLanes="" shape="1100.000000,-10.500000 1100.000000,0.000000" />
+  <connection from="E0" to="E1" fromLane="0" toLane="0" dir="s" state="M" />
+  <connection from="E0" to="E1" fromLane="1" toLane="1" dir="s" state="M" />
+  <connection from="E0" to="E1" fromLane="2" toLane="2" dir="s" state="M" />
+  <connection from="E1" to="E2" fromLane="0" toLane="0" tl="J2" linkIndex="0" dir="s" state="O" />
+  <connection from="E1" to="E2" fromLane="1" toLane="1" tl="J2" linkIndex="1" dir="s" state="O" />
+  <connection from="E1" to="E2" fromLane="2" toLane="2" tl="J2" linkIndex="2" dir="s" state="O" />
+</net>
