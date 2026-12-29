@@ -11,12 +11,15 @@ from .physics import SRC
 
 
 CHECK = ("bus_check last required_h slack pred_bus_cross lag pred_bus_stops delay insert_wait "
-         "interference deadline entry_tick")
+         "interference deadline entry_tick ref_v_min lag_limit")
 GAIN = ("own total lane0 lane1 lane2 pred_cross keep_cross pred_clear follower cycle eta margin "
         "k_follow i_follow only_fill")
 FIELDS = {
     "requests": "tick id application since x v gap rear fixed_ok leader follower_gap safe j0 jh jl result bus ref_cross " + CHECK + " " + GAIN +
-                " gain_m hold_bus_cross remaining marginal trial_slack scenario",
+                " gain_m hold_bus_cross remaining marginal trial_slack scenario supplemented",
+    "admissions": ("tick id application bus entry_tick ref_cross ref_v_min ref_stops lag_limit deadline "
+                   "hold_cross normal_cross slow_cross normal_lag slow_lag normal_stops slow_stops "
+                   "gain_m extended"),
     "applications": "application id start end result",
     "union": "id start end classic improved",
     "protection": "tick bus ref_cross frozen " + CHECK,
@@ -24,7 +27,7 @@ FIELDS = {
                   "pred_bus_cross pred_bus_stops pred_clear lag"),
     "actions": ("action id src dst reason application intent t_w t_p t_c t_a t_in t_m t_out t_center t_e "
                 "t_first t_f status start_x command_x finish_x leader rear old j0 jh jl peak pred_in pred_out "
-                "bus pred_bus_cross pred_bus_stops pred_clear pred_cross follower i_follow only_fill"),
+                "bus pred_bus_cross pred_bus_stops pred_clear pred_cross follower i_follow only_fill supplemented"),
     "trajectory": "action tick id x y v angle lateral lane near far",
     "paired": "action tick step role vehicle xi vi xc vc x v",
     "validation": ("action tick id src dst reason role vehicle started full status disturbed stopped "

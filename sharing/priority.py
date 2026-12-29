@@ -1,11 +1,11 @@
 """Frozen, bus-only reference and signal-aware service limits. Times are in seconds."""
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from config import (
-    BUS, CYCLE, DELAY_MAX, EPS, EXIT, GREEN, HZ, LAG_MAX, LENGTH, LINE, LOW,
+    BUS, CYCLE, DELAY_MAX, DYNAMIC_LAG, EPS, EXIT, GREEN, HZ, LAG_MARGIN_S, LAG_MAX, LENGTH, LINE, LOW,
     MAX_FORECAST, REFERENCE_AFTER_LINE, RESERVE, RESTART, STOP_TICKS,
 )
 from .physics import BAD, INSERT, KIND, X, YELLOW_RISK, rollout
@@ -43,6 +43,19 @@ class Reference:
     obs: Stops
     past_lag: float = 0.0
     insert: int = 0
+    v_min: float = field(init=False)
+    lag_limit: float = field(init=False)
+
+    def __post_init__(self):
+        # Freeze once for the entire service, including an off-road reference.
+        # R extends past J2. Ignore the later braking/removal at J3.
+        end = deadline(self)
+        last = math.ceil(end * HZ - EPS) - self.start
+        self.v_min = float(self.v[:last + 1].min()) if 0 <= last < len(self.v) else 0.
+        self.lag_limit = LAG_MAX
+        if DYNAMIC_LAG and not self.events and not self.uncertain and math.isfinite(self.v_min):
+            window = max(0., end - self.cross - LAG_MARGIN_S)
+            self.lag_limit = max(LAG_MAX, self.v_min * window)
 
     def observe(self, tick, x, v):
         k = min(tick - self.start, len(self.x) - 1)
@@ -100,7 +113,7 @@ class Risk:
         return dict(bus=name, entry_tick=ref.start, ref_cross=ref.cross, bus_check=self.reason, deadline=self.limit,
                     slack=self.slack, pred_bus_cross=self.cross, lag=self.lag,
                     pred_bus_stops=self.stops, delay=self.delay, insert_wait=self.insert / HZ,
-                    interference=self.interference)
+                    interference=self.interference, ref_v_min=ref.v_min, lag_limit=ref.lag_limit)
 
 
 def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=False):
@@ -126,7 +139,12 @@ def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=
     future = ref.obs.future(v[1:n])
     stops = ref.obs.count + len(future)
     when = math.inf
-    over = np.flatnonzero(diff > LAG_MAX + EPS)
+    # A successful standard prediction keeps the original time cap. The
+    # enlarged spatial tolerance is valid only with the time reserve intact.
+    needs_margin = lag > LAG_MAX + EPS and ref.lag_limit > LAG_MAX + EPS
+    short_margin = needs_margin and cross > limit - LAG_MARGIN_S + EPS
+    active_limit = LAG_MAX if short_margin else ref.lag_limit
+    over = np.flatnonzero(diff > active_limit + EPS)
     if len(over):
         when = int(over[0]) / HZ
     if future and stops > len(ref.events):
@@ -148,8 +166,10 @@ def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=
         reason = "miss_green"
     elif cross > limit + EPS:
         reason = "delay"
-    elif lag > LAG_MAX + EPS:
+    elif lag > ref.lag_limit + EPS:
         reason = "lag"
+    elif short_margin:
+        reason = "lag_margin"
     elif stops > len(ref.events):
         reason = "extra_stop"
     elif 0 <= bad_at < n:

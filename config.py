@@ -5,9 +5,9 @@ from pathlib import Path
 
 
 # 1. 运行方式 ──────────────────────────────────────────────────────
-RUN_MODE = "simulate"            # simulate 仿真，network 只生成路网，analyze 离线分析，check 检查环境
+RUN_MODE = "simulate"            # simulate 仿真，c_only 仅重跑 C，network 建路网，analyze 分析，check 检查
 BATCH_LABEL = "share"            # 新批次名前缀，自动追加时间，无需手动改名
-ANALYSIS_BATCH = "cap50_main01"  # 仅 analyze 使用，填 results 下已有的批次文件夹名
+ANALYSIS_BATCH = "cap50_main01"  # analyze 或 c_only 的原始批次文件夹名
 RESULTS_DIR = "results"          # 相对于项目目录，也可以填绝对路径
 SUMO_HOME = ""                   # 留空自动查找。手动示例 r"D:\Program Files\Eclipse\Sumo"
 JOBS = 6                         # 最多同时处理多少份清单。内存紧张时改为 1 或 2
@@ -36,7 +36,9 @@ P = 0.30                         # 礼让系数
 THETA = 0.10                     # 换道激励门槛，m/s²
 B_SAFE = 4.0                     # 目标后车制动阈值，m/s²
 FIXED_D = 150.0                  # B 组后方公交净距阈值，m
-LAG_MAX = 1.0                    # C 组允许公交相对参考轨迹的最大位置滞后，m
+LAG_MAX = 1.0                    # C 组常规准入及停车班次的位置滞后上限，m
+DYNAMIC_LAG = True               # C 组对无需停车的参考轨迹补充审核，False 恢复固定上限
+LAG_MARGIN_S = 0.05              # 补充准入从原班次过线预算中预留的预测误差，s
 DELAY_MAX = 0.2                  # C 组每班公交相对固定参考的累计过线时间容差，s
 RESERVE = 1.0                    # 距参考绿末小于此值时不再给正延误裕度，s
 BUFFER = 1.0                     # 主动清空时间余量，s
@@ -184,13 +186,16 @@ def settings(window):
 
 
 def validate():
-    _need(RUN_MODE in ("simulate", "network", "analyze", "check"), "RUN_MODE")
+    _need(RUN_MODE in ("simulate", "c_only", "network", "analyze", "check"), "RUN_MODE")
     _positive_integers(JOBS=JOBS, BLOCK_S=BLOCK_S, BOOT_N=BOOT_N, FIGURE_DPI=FIGURE_DPI)
     _need(0 < CONFIDENCE < 1 and type(BOOT_SEED) is int and BOOT_SEED >= 0, "CONFIDENCE、BOOT_SEED")
     _need(all(math.isfinite(x) and x >= 0 for x in BUS_THRESHOLDS), "BUS_THRESHOLDS")
     _need(all(type(x) is bool for x in (CHECK_FRAMES, OPEN_REPORT)), "CHECK_FRAMES、OPEN_REPORT")
     if RUN_MODE == "analyze":
         return
+    _need(type(DYNAMIC_LAG) is bool, "DYNAMIC_LAG 应为 True 或 False")
+    _need(type(LAG_MARGIN_S) in (int, float) and math.isfinite(LAG_MARGIN_S) and LAG_MARGIN_S >= 0,
+          "LAG_MARGIN_S 应为有限的非负秒数")
     _need(type(STOP_AFTER_COHORT) is bool, "STOP_AFTER_COHORT 应为 True 或 False")
     _positive_integers(OBSERVE=OBSERVE, DRAIN=DRAIN, THAW_CHECKS=THAW_CHECKS, PROGRESS_S=PROGRESS_S)
     if CANDIDATES is not None:

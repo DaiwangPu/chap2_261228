@@ -389,6 +389,9 @@ def narrate(raw, out, design, tables, figures):
             doc.paragraph(f"C 对每班公交的预测新增过线容差上限为 {p.DELAY_MAX:g} s，在绿末收紧。"
                           f"{review}，每步最多批准 1 辆借入。换道阶段考虑跨车道影响，后续仅预测公交道。"
                           "预测容差不能替代实际延误评价。")
+            if getattr(p, "DYNAMIC_LAG", False):
+                doc.paragraph(f"C 常规位置阈值 {p.LAG_MAX:g} m。参考轨迹无停车时可按班次最低参考速度补充审核。"
+                              f"过线预算中预留 {p.LAG_MARGIN_S:g} s，常规及慢响应均须通过，且短时社会车净收益为正。")
 
     doc.section("checks", "控制行为与运行核查")
     rows = []
@@ -398,6 +401,20 @@ def narrate(raw, out, design, tables, figures):
     doc.table(["组别", "借道发令", "确认借道", "自主返回完成", "清空发令", "清空完成"], rows)
     doc.paragraph("按发令时刻入窗并追踪最终状态，上表为全部清单合计。行为记录用于解释共享效果。"
                   "三个方案共用改进 MOBIL，组间差异不能单独识别改进 MOBIL 的增益。")
+    if "lag_audit" in tables:
+        check = tables["lag_audit"]
+        c = audit[audit.group.eq("C")]
+        doc.paragraph(f"C 组主窗补充发令 {int(c.extra_issued.sum())} 次，完成 {int(c.extra_confirmed.sum())} 次。"
+                      "逐班核验两种响应、位置阈值、停车次数、过线余量和补充准入收益。")
+        if c.extra_issued.sum():
+            doc.paragraph(f"使用额外位置余量的班次中，两种预测距原截止时刻的最小余量为 "
+                          f"{c.extra_min_margin_s.min():.6f} s。")
+        if len(check):
+            doc.paragraph(f"主窗 {len(check)} 班公交中，实际位置滞后曾超过本班门槛 "
+                          f"{check.lag_excess_m.gt(0).sum()} 班，缺少完整位置对照 "
+                          f"{check.lag_excess_m.isna().sum()} 班。实际过线晚于在线参考截止时刻 "
+                          f"{check.deadline_excess_s.gt(0).sum()} 班，最大超出 {check.deadline_excess_s.max():.6f} s。"
+                          "这些偏差相对在线模型计算。公交新增过线延误仍以同班 A 的实际过线时刻为基准。")
     if p.STOP_AFTER_COHORT:
         doc.paragraph(f"主窗后按原需求最多继续发车 {p.post} s。预热及主窗计划发车的全部车辆驶出 J3 后结束。"
                       f"共核验目标行程 {audit.required.sum():,} 条，其中主窗 {audit.main_exited.sum():,} 条。"
@@ -420,6 +437,8 @@ def narrate(raw, out, design, tables, figures):
                   for w in notes.head(12).itertuples()])
     path = Path(os.path.relpath(raw, out)).as_posix()
     links = []
+    if "lag_audit" in tables:
+        links.append(("C 组逐班预测与实测偏差", "lag_audit.csv"))
     if scoped:
         links += [("分段时间、延误与增长率", "segments.csv"), ("公交延误分位数", "bus_distribution.csv"),
                   ("公交分段频数与占比", "bus_bins.csv")]

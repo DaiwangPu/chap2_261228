@@ -4,7 +4,8 @@ import math
 import numpy as np
 
 from config import (
-    BUFFER, BUS, CANDIDATES, CAV, DT, EPS, GREEN, H, HEADWAY_TICKS, HZ, LAG_MAX, LENGTH, LINE,
+    BUFFER, BUS, CANDIDATES, CAV, DT, EPS, GREEN, H, HEADWAY_TICKS, HZ, LAG_MARGIN_S, LAG_MAX,
+    LENGTH, LINE,
     PERIOD, REVIEW_TICKS, THAW_CHECKS, YELLOW,
 )
 from . import mobil as m
@@ -41,12 +42,18 @@ def consider(frame, i, row, frozen):
             return "K_" + (risk.reason if not risk.ok else "recovery"), info
     if k.conflict:
         return "K_conflict", info
+    # Keep one fixed deadline per bus. A larger lag in either scenario
+    # requires the extra time margin in BOTH predictions for that bus.
+    normal = None
+    supplemented = False
     # Only a trial that passes normal operation gets a slow-response check.
     for slow in (False, True):
         stage = "slow" if slow else "I"
         forecast = frame.project(s, affected, stage, i, 0, slow=slow, row=row if slow else None)
         if forecast.unsafe:
             return stage + "_" + forecast.unsafe, info
+        if not slow:
+            normal = forecast.risks
         for b, ref in affected.items():
             risk = forecast.risks[b]
             base = k.risks[b]
@@ -59,10 +66,27 @@ def consider(frame, i, row, frozen):
                 return stage + "_" + risk.reason, info
             if delta > base.slack + EPS:
                 return stage + "_budget", info
+            if max(normal[b].lag, risk.lag) > LAG_MAX + EPS:
+                if min(normal[b].slack, risk.slack) < LAG_MARGIN_S - EPS:
+                    return stage + "_lag_margin", info
+                if not supplemented and local_gain(frame.s, row) <= 0.:
+                    return stage + "_lag_gain", info
+                supplemented = True
         if forecast.conflict:
             return stage + "_conflict", info
         if not slow:
             info["pred_clear"] = frame.tick/HZ + forecast.clear
+    info["supplemented"] = int(supplemented)
+    # Only accepted trials are expanded to a row per affected bus. Do not
+    # infer the binding service just from the last request diagnostic.
+    info["_checks"] = [
+        dict(bus=ids[b], entry_tick=ref.start, ref_cross=ref.cross, ref_v_min=ref.v_min,
+             ref_stops=len(ref.events), lag_limit=ref.lag_limit, deadline=normal[b].limit,
+             hold_cross=k.risks[b].cross, normal_cross=normal[b].cross, slow_cross=risk.cross,
+             normal_lag=normal[b].lag, slow_lag=risk.lag, normal_stops=normal[b].stops,
+             slow_stops=risk.stops, extended=int(max(normal[b].lag, risk.lag) > LAG_MAX + EPS))
+        for b, ref in affected.items() for risk in (forecast.risks[b],)
+    ]
     return "regular", info
 
 
@@ -119,7 +143,7 @@ class SharedPolicy:
         for b in buses:
             r = refs[ids[b]]
             lag = min(LINE, r.x[min(tick-r.start, len(r.x)-1)]) - s[b, X]
-            if lag > LAG_MAX + EPS and ids[b] not in self.frozen:
+            if lag > r.lag_limit + EPS and ids[b] not in self.frozen:
                 alarm = True
                 break
         if buses and (regular or signal or changed or alarm or tick >= self.recheck):
@@ -165,6 +189,8 @@ class SharedPolicy:
         for neg_gain, since, vid, i, pair, app in candidates:
             row = scores[i, 0]
             answer, info = consider(frame, i, row, self.frozen)
+            for detail in info.pop("_checks", ()):
+                self.log("admissions", tick=tick, id=vid, application=app, gain_m=-neg_gain, **detail)
             rear, gap = rear_bus(s, i)
             self.log("requests", tick=tick, id=vid, application=app, since=since,
                      x=s[i, X], v=s[i, SPEED], gap=gap, rear=ids[rear] if rear >= 0 else "",

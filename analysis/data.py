@@ -25,6 +25,14 @@ def sha(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
+def lag_changes(old, current):
+    """Only C's dynamic lag settings may differ in a paired stage-one rerun."""
+    keys = {"DYNAMIC_LAG", "LAG_MARGIN_S"}
+    changed = {k for k in old.keys() | current.keys() if k not in old or k not in current or old[k] != current[k]}
+    require(keys <= current.keys() and changed <= keys, f"C 组混入其他参数变化 {sorted(changed-keys)}")
+    return {k: [old.get(k), current[k]] for k in sorted(changed)}
+
+
 def read_design(raw):
     """完整三组或仅重跑 C 的配对批次。每个来源保留本身的代码指纹。"""
     design = read_json(raw / "design.json")
@@ -53,12 +61,27 @@ def read_design(raw):
         old = read_design(old_raw)
         for key in ("seeds", "window", "post_demand_s", "drain_after_post_s", "binaries"):
             require(old[key] == design[key], f"C 与原批次的 {key} 不一致")
-        require(old["code"] == design["reference_code"]
-                and old["design"] | {"CANDIDATES": design["design"]["CANDIDATES"]} == design["design"]
-                and design["parameter_change"] == {
-                    "CANDIDATES": [old["design"]["CANDIDATES"], design["design"]["CANDIDATES"]]
-                }, "除 C 组详审数量外还有参数变化")
+        require(old["code"] == design["reference_code"], "A、B 组来源代码不符")
+        if design.get("c_policy") == "dynamic_lag":
+            require(design["parameter_change"] == lag_changes(old["design"], design["design"]),
+                    "动态位置约束的参数变更记录不符")
+            paired = read_json(raw / "identical_inputs.json")
+            require(set(paired) == {str(seed) for seed in seeds}, "配对清单的种子不完整")
+            for seed in seeds:
+                source, target = old_raw / f"s{seed}", raw / f"s{seed}"
+                require(paired[str(seed)] == input_hashes(source) == input_hashes(target),
+                        f"s{seed} 原始输入或 C 组 SUMO 配置不一致")
+        else:
+            require(old["design"] | {"CANDIDATES": design["design"]["CANDIDATES"]} == design["design"]
+                    and design["parameter_change"] == {
+                        "CANDIDATES": [old["design"]["CANDIDATES"], design["design"]["CANDIDATES"]]
+                    }, "除 C 组详审数量外还有参数变化")
     return design
+
+
+def input_hashes(folder):
+    return {file: sha(folder / file) for file in
+            ("manifest.csv", "flow.rou.xml", "shared/road.net.xml", "dedicated/road.net.xml", "C/case.sumocfg")}
 
 
 def reference_raw(raw, name):

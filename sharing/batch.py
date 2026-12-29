@@ -81,7 +81,34 @@ def snapshot(raw, home):
     return design["code"]
 
 
-def run_seed(raw, seed, code, progress):
+def paired_design(raw):
+    """Validate the previous ABC design before starting any new simulation."""
+    from analysis.data import input_hashes, lag_changes, read_design, read_json, reference_raw, require
+
+    prior = reference_raw(raw, cfg.ANALYSIS_BATCH)
+    old = read_design(prior)
+    require(old.get("stage") != "C_only", "c_only 必须引用原始三组批次")
+    design = read_json(raw / "design.json")
+    for key in ("seeds", "window", "post_demand_s", "drain_after_post_s", "binaries"):
+        require(old[key] == design[key], f"当前 {key} 与原批次不一致")
+    design.update(stage="C_only", executed_groups=["C"], c_policy="dynamic_lag",
+                  reference=prior.parent.name, reference_design=scene.sha(prior / "design.json"),
+                  reference_code=old["code"], parameter_change=lag_changes(old["design"], design["design"]))
+    identities = {}
+    for seed in cfg.SEEDS:
+        src = prior / f"s{seed}"
+        hashes = input_hashes(src)
+        original = read_json(src / "inputs.json")
+        require(original["seed"] == seed and original["design"] == old["design"]
+                and hashes == {**original["sha256"], "C/case.sumocfg": read_json(src/"C"/"run.json")["config"]},
+                f"s{seed} 原批次输入与归档不一致")
+        identities[str(seed)] = hashes
+    scene.dump(raw / "identical_inputs.json", identities)
+    scene.dump(raw / "design.json", design)
+    return identities
+
+
+def run_seed(raw, seed, code, progress, expected=None):
     from .simulation import simulate
 
     folder = raw / f"s{seed}"
@@ -91,7 +118,11 @@ def run_seed(raw, seed, code, progress):
     rows = scene.prepare(folder, seed, w)
     inputs = json.loads((folder / "inputs.json").read_text("utf-8"))
     reports = []
-    for group in cfg.GROUPS:
+    if expected is not None:
+        from analysis.data import input_hashes
+        if input_hashes(folder) != expected:
+            raise RuntimeError(f"s{seed} 路网、发车清单或 C 组 SUMO 配置与原始批次不一致")
+    for group in (("C",) if expected is not None else cfg.GROUPS):
         if fingerprint() != code or any(scene.sha(folder / p) != v for p, v in inputs["sha256"].items()):
             raise RuntimeError(f"s{seed} 的输入、配置或模型在运行中发生了修改。")
         r = simulate(folder, group, rows, w, progress=progress)
@@ -106,24 +137,30 @@ def run_seed(raw, seed, code, progress):
 
 def run(raw, home):
     code = snapshot(raw, home)
+    paired = paired_design(raw) if cfg.RUN_MODE == "c_only" else None
+    count = len(cfg.SEEDS) * (1 if paired else len(cfg.GROUPS))
     jobs = min(cfg.JOBS, len(cfg.SEEDS), 61 if os.name == "nt" else cfg.JOBS)
     n = 0
     with (raw / "progress.jsonl").open("x", encoding="utf-8") as log:
         with ProcessPoolExecutor(max_workers=jobs) as pool:
-            futures = {pool.submit(run_seed, raw, seed, code, jobs == 1): seed for seed in cfg.SEEDS}
+            futures = {pool.submit(run_seed, raw, seed, code, jobs == 1,
+                                   paired[str(seed)] if paired else None): seed for seed in cfg.SEEDS}
             for future in as_completed(futures):
                 seed = futures[future]
                 try:
                     for record in future.result():
                         print(json.dumps(record, ensure_ascii=False), file=log, flush=True)
                         n += 1
-                    print(f"已完成 {n}/{3 * len(cfg.SEEDS)} 次仿真，s{seed} 三组齐全。", flush=True)
+                    print(f"已完成 {n}/{count} 次仿真，s{seed} 本轮运行完毕。", flush=True)
                 except BaseException:
                     for task in futures:
                         task.cancel()
                     scene.dump(raw / "failed_seed.json", {"seed": seed, "trace": traceback.format_exc()})
                     raise
-    if n != 3 * len(cfg.SEEDS) or fingerprint() != code:
-        raise RuntimeError("三组未配齐或参数已被修改，本批次停止统计。")
-    scene.dump(raw / "complete.json", dict(runs=n, finished_utc=stamp(),
-               progress=scene.sha(raw / "progress.jsonl"), design=scene.sha(raw / "design.json")))
+    if n != count or fingerprint() != code:
+        raise RuntimeError("本轮仿真不完整或参数已修改，停止统计。")
+    mark = dict(runs=n, finished_utc=stamp(), progress=scene.sha(raw / "progress.jsonl"),
+                design=scene.sha(raw / "design.json"))
+    if paired:
+        mark.update(groups=["C"], inputs=scene.sha(raw / "identical_inputs.json"))
+    scene.dump(raw / ("c_complete.json" if paired else "complete.json"), mark)

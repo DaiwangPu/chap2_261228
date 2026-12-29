@@ -59,7 +59,8 @@ def main():
         w = cfg.Window()
         print(f"E0 {cfg.E0_LENGTH:g} m → E1 {cfg.E1_LENGTH:g} m → E2 {cfg.E2_LENGTH:g} m，"
               f"信号灯 {cfg.TLS_ID} 位于 {cfg.LINE:g} m，终点 {cfg.EXIT:g} m。")
-        print(f"SUMO 目录  {home}\n计划 {len(cfg.SEEDS)} 个种子 × 3 组，"
+        groups = "C 组，沿用原 A、B" if cfg.RUN_MODE == "c_only" else "3 组"
+        print(f"SUMO 目录  {home}\n计划 {len(cfg.SEEDS)} 个种子 × {groups}，"
               f"社会车 {cfg.SOCIAL_FLOW:g} 辆/h，CAV {cfg.CAV_SHARE:.1%}，"
               f"公交间隔 {cfg.BUS_HEADWAY:g} s")
         scope = "预热和主窗计划车辆" if cfg.STOP_AFTER_COHORT else "全清单车辆"
@@ -73,8 +74,9 @@ def main():
 
     print(f"本次输出  {work}", flush=True)
     try:
-        if cfg.RUN_MODE == "simulate":
-            print("1/3  生成同源清单并运行 A、B、C", flush=True)
+        if cfg.RUN_MODE in ("simulate", "c_only"):
+            print("1/3  核对原批次输入，仅运行 C" if cfg.RUN_MODE == "c_only"
+                  else "1/3  生成同源清单并运行 A、B、C", flush=True)
             run(raw, home)
             design = read_design(raw)
         print("2/3  核对数据并按清单配对统计", flush=True)

@@ -99,6 +99,12 @@ def extract(job):
                      cutoff_total=r["cutoff_total"], pending_after_post=r["n_pending_after_post"])
         require(audit["main_plans"] == audit["main_exited"], f"{case} 主窗行程不完整")
         audit.update(timing(case, run, p))
+        if group == "C" and getattr(p, "DYNAMIC_LAG", False):
+            from .lag import audit as audit_lag
+
+            extra, lag_table = audit_lag(case, b, p)
+            audit.update(extra)
+            tables["lag_audit"] = [lag_table.assign(seed=seed, group=group)]
         audit.update(source_batch=source["name"], source_code=run["code"],
                      section_trips=len(t) if marks is not None else 0)
         for k in p.NAMES:

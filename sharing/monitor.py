@@ -77,7 +77,7 @@ class Attempt:
             j0=row[m.J0], jh=row[m.JH], jl=row[m.JL], peak=row[m.PEAK],
             pred_in=row[m.IN_K], pred_out=row[m.OUT_K])
         for key in ("bus", "pred_bus_cross", "pred_bus_stops", "pred_clear", "pred_cross",
-                    "follower", "i_follow", "only_fill"):
+                    "follower", "i_follow", "only_fill", "supplemented"):
             if key in action.evidence:
                 self.record[key] = action.evidence[key]
 
@@ -273,7 +273,8 @@ class Monitor:
                 if x < LINE:
                     before = ref.past_lag
                     ref.observe(tick, x, v)
-                    if before <= LAG_MAX < ref.past_lag:
+                    threshold = ref.lag_limit if self.group == "C" else LAG_MAX
+                    if before <= threshold < ref.past_lag:
                         self.changed = True
                 self.log.writers["bus"].writerow((tick, vid, x, v, ref.x[k], ref.v[k], trip.stops.count))
                 self.log.counts["bus"] += 1
