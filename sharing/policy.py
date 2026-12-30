@@ -1,17 +1,18 @@
-"""C policy. Short-range social ranking, per-service guard, event-driven retries."""
+"""C policy. Signal-aware social ranking, per-service guard, event-driven retries."""
 import math
 
 import numpy as np
 
 from config import (
-    BUFFER, BUS, CANDIDATES, CAV, DT, EPS, GREEN, H, HEADWAY_TICKS, HZ, LAG_MARGIN_S, LAG_MAX,
+    BUFFER, BUS, CANDIDATES, CAV, CYCLE, DT, EPS, GREEN, H, HEADWAY_TICKS, HZ, LAG_MARGIN_S, LAG_MAX,
     LENGTH, LINE,
-    PERIOD, REVIEW_TICKS, THAW_CHECKS, YELLOW,
+    PERIOD, RECOVERY_GREEN_STEPS, REVIEW_TICKS, THAW_CHECKS, TIME_RANKING, YELLOW,
 )
 from . import mobil as m
 from .local import LocalFrame
 from .physics import DST, KIND, SPEED, SRC, X, inside, wait_road
 from .priority import rear_bus
+from .ranking import SignalRanking, prioritize
 
 
 def local_gain(s, row):
@@ -23,6 +24,27 @@ def local_gain(s, row):
             # MOBIL already sets AO=0 if the old and new followers coincide.
             gain += row[value]
     return float(gain) * H * (H + DT) / 2
+
+
+def previous_green(trial, ref):
+    """The applicant must leave before the bus's release, with no yellow capacity."""
+    t = trial.applicant_cross
+    return (not trial.applicant_uncertain and math.isfinite(t) and 0 <= t < ref.cycle * CYCLE
+            and t % CYCLE < GREEN - EPS
+            and t % CYCLE <= GREEN - RECOVERY_GREEN_STEPS * DT + EPS)
+
+
+def recovery_details(ref, b, normal, slow):
+    """Record a pair of proofs only when the red-light exception is needed."""
+    n, s = normal.risks[b], slow.risks[b]
+    used = bool(ref.events) and max(n.lag, s.lag) > LAG_MAX + EPS
+    result = dict(recovery=int(used), recovery_tick=ref.recovery_tick if used else -1)
+    for name, trial in (("normal", normal), ("slow", slow)):
+        r = trial.risks[b].recovery if used else None
+        values = (trial.applicant_cross, r.position_error, r.max_speed, r.late_lag, r.cav_ahead) if used else (-1,) * 5
+        result.update({name + "_" + key: value for key, value in zip(
+            ("cav_cross", "stop_error", "stop_speed", "late_lag", "cav_ahead"), values)})
+    return result
 
 
 def consider(frame, i, row, frozen):
@@ -53,6 +75,7 @@ def consider(frame, i, row, frozen):
         if forecast.unsafe:
             return stage + "_" + forecast.unsafe, info
         if not slow:
+            primary = forecast
             normal = forecast.risks
         for b, ref in affected.items():
             risk = forecast.risks[b]
@@ -69,6 +92,15 @@ def consider(frame, i, row, frozen):
             if max(normal[b].lag, risk.lag) > LAG_MAX + EPS:
                 if min(normal[b].slack, risk.slack) < LAG_MARGIN_S - EPS:
                     return stage + "_lag_margin", info
+                if ref.events:
+                    # A larger peak in just one branch requires both branches
+                    # to prove queue recovery and an unambiguous earlier green.
+                    for trial in ((primary, forecast) if slow else (primary,)):
+                        proof = trial.risks[b].recovery
+                        if proof is None or not proof.ok:
+                            return stage + "_not_restored", info
+                        if not previous_green(trial, ref):
+                            return stage + "_no_prior_green", info
                 if not supplemented and local_gain(frame.s, row) <= 0.:
                     return stage + "_lag_gain", info
                 supplemented = True
@@ -84,7 +116,8 @@ def consider(frame, i, row, frozen):
              ref_stops=len(ref.events), lag_limit=ref.lag_limit, deadline=normal[b].limit,
              hold_cross=k.risks[b].cross, normal_cross=normal[b].cross, slow_cross=risk.cross,
              normal_lag=normal[b].lag, slow_lag=risk.lag, normal_stops=normal[b].stops,
-             slow_stops=risk.stops, extended=int(max(normal[b].lag, risk.lag) > LAG_MAX + EPS))
+             slow_stops=risk.stops, extended=int(max(normal[b].lag, risk.lag) > LAG_MAX + EPS),
+             **recovery_details(ref, b, primary, forecast))
         for b, ref in affected.items() for risk in (forecast.risks[b],)
     ]
     return "regular", info
@@ -116,6 +149,7 @@ class SharedPolicy:
     def __init__(self, log):
         self.log = log
         self.clock = DispatchClock()
+        self.ranking = SignalRanking() if TIME_RANKING else None
         self.waiting = {}
         self.frozen = {}
         self.since = {}
@@ -124,6 +158,8 @@ class SharedPolicy:
         self.tried_exit = {}
 
     def step(self, ids, s, tick, refs, q, scores, check, add, actions, live_clear, requests, close):
+        if self.ranking is not None:
+            self.ranking.observe(tick, ids, s)
         positions = {v: i for i, v in enumerate(ids)}
         buses = [int(b) for b in np.flatnonzero((s[:, KIND] == BUS) & (s[:, X] < LINE))]
         seen = sum(refs[ids[b]].start == tick for b in buses)
@@ -178,12 +214,11 @@ class SharedPolicy:
             ready.append((-gain, since, vid, i, pair, app))
         if not ready:
             return
-        ready.sort()
-        # Once per review period give the longest-unreviewed applicant first turn.
-        if regular and len(ready) > 1:
-            first = min(ready, key=lambda a: (self.waiting.get(a[2], (a[1],))[0], a[:3]))
-            ready.remove(first)
-            ready.insert(0, first)
+        if len(ready) > 1:
+            if self.ranking is None:
+                ready = prioritize(ready, self.waiting, regular)
+            else:
+                ready = self.ranking.order(tick, s, ready, self.waiting, regular, self.log)
         self.log.counts["ready"] += len(ready)
         candidates = ready if CANDIDATES is None else ready[:CANDIDATES]
         for neg_gain, since, vid, i, pair, app in candidates:

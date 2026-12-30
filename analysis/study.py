@@ -105,6 +105,12 @@ def extract(job):
             extra, lag_table = audit_lag(case, b, p)
             audit.update(extra)
             tables["lag_audit"] = [lag_table.assign(seed=seed, group=group)]
+        if group == "C" and getattr(p, "TIME_RANKING", False):
+            from .order import audit as audit_order
+
+            extra, grants = audit_order(case, p, run, t)
+            audit.update(extra)
+            tables["ranked_grants"] = [grants.assign(seed=seed, group=group)]
         audit.update(source_batch=source["name"], source_code=run["code"],
                      section_trips=len(t) if marks is not None else 0)
         for k in p.NAMES:

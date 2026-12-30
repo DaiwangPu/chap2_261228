@@ -6,7 +6,7 @@ import numpy as np
 
 from config import (
     BUS, CYCLE, DELAY_MAX, DYNAMIC_LAG, EPS, EXIT, GREEN, HZ, LAG_MARGIN_S, LAG_MAX, LENGTH, LINE, LOW,
-    MAX_FORECAST, REFERENCE_AFTER_LINE, RESERVE, RESTART, STOP_TICKS,
+    MAX_FORECAST, REFERENCE_AFTER_LINE, RESERVE, RESTART, STOP_RECOVERY, STOP_TICKS,
 )
 from .physics import BAD, INSERT, KIND, X, YELLOW_RISK, rollout
 
@@ -45,6 +45,7 @@ class Reference:
     insert: int = 0
     v_min: float = field(init=False)
     lag_limit: float = field(init=False)
+    recovery_tick: int = field(init=False, default=-1)
 
     def __post_init__(self):
         # Freeze once for the entire service, including an off-road reference.
@@ -56,6 +57,16 @@ class Reference:
         if DYNAMIC_LAG and not self.events and not self.uncertain and math.isfinite(self.v_min):
             window = max(0., end - self.cross - LAG_MARGIN_S)
             self.lag_limit = max(LAG_MAX, self.v_min * window)
+        # Only a genuine red-light stop offers time to recover. The start of
+        # the final stationary interval is absolute and never slides at a retry.
+        if DYNAMIC_LAG and STOP_RECOVERY and self.events and not self.uncertain:
+            green = self.cycle * CYCLE * HZ
+            first = green - STOP_TICKS
+            a, b = first - self.start, green - self.start
+            if ((green - (CYCLE - GREEN)*HZ < self.events[-1] <= green)
+                    and 0 <= a <= b < min(len(self.v), len(self.x))
+                    and np.all(self.v[a:b+1] < LOW) and self.x[b] < LINE):
+                self.recovery_tick = first
 
     def observe(self, tick, x, v):
         k = min(tick - self.start, len(self.x) - 1)
@@ -75,7 +86,11 @@ def make_reference(tick, x, v, existing=(), hypothetical=False):
         if 0 <= k < len(prev.x) and prev.x[k] < min(EXIT, LINE + REFERENCE_AFTER_LINE):
             rows.append([prev.x[k], prev.v[k], BUS, 0, 0, 0, 0, 0])
     rows.append([x, v, BUS, 0, 0, 0, 0, -int(hypothetical)])
-    r = rollout(np.array(rows, dtype=float), tick, MAX_FORECAST, -1, -1, hypothetical)
+    # A ghost starts at its scheduled entry tick, not the application tick.
+    # Keep enough real model steps after J2 for ceil(deadline * HZ). Otherwise
+    # early termination at crossing makes a moving reference look incomplete.
+    tail = math.ceil(DELAY_MAX * HZ) if hypothetical and DYNAMIC_LAG else 0
+    r = rollout(np.array(rows, dtype=float), tick, MAX_FORECAST, -1, -1, hypothetical, tail)
     if not np.isfinite(r[4][-1]):
         raise RuntimeError("No complete bus-only reference")
     last = int(math.ceil(r[4][-1] * HZ))
@@ -94,6 +109,20 @@ def deadline(ref):
 
 
 @dataclass(frozen=True)
+class Recovery:
+    """Matched queue position and speed over the entire last stop interval."""
+    position_error: float
+    max_speed: float
+    late_lag: float
+    cav_ahead: int
+
+    @property
+    def ok(self):
+        return (self.position_error <= LAG_MAX + EPS and self.max_speed < LOW
+                and self.late_lag <= LAG_MAX + EPS and self.cav_ahead == 0)
+
+
+@dataclass(frozen=True)
 class Risk:
     reason: str
     cross: float
@@ -104,6 +133,7 @@ class Risk:
     slack: float
     limit: float
     insert: int
+    recovery: Recovery | None = None
 
     @property
     def ok(self):
@@ -116,7 +146,8 @@ class Risk:
                     interference=self.interference, ref_v_min=ref.v_min, lag_limit=ref.lag_limit)
 
 
-def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=False):
+def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=False,
+           cav_ahead=-1):
     """Evaluate one bus up to its crossing. No crossing by deadline is a refusal,
     not a simulated time at the end of the horizon. Earlier stops count once.
     """
@@ -141,10 +172,26 @@ def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=
     when = math.inf
     # A successful standard prediction keeps the original time cap. The
     # enlarged spatial tolerance is valid only with the time reserve intact.
-    needs_margin = lag > LAG_MAX + EPS and ref.lag_limit > LAG_MAX + EPS
+    # A stop can absorb a temporary upstream deviation. From the start of the
+    # final stop interval through J2 the ordinary bound applies at every step.
+    recovery = None
+    if ref.recovery_tick >= tick and not (uncertain or clipped or ref.uncertain):
+        a = ref.recovery_tick - tick
+        b = a + STOP_TICKS
+        if (math.isfinite(cross) and cross >= ref.cycle * CYCLE - EPS
+                and b < n and k0 >= 0 and k0 + n <= len(ref.x)
+                and math.ceil((cross-now)*HZ - EPS) < n and len(v) >= n):
+            # J2 clipping is suitable for lag after crossing but can conceal
+            # an overshoot during the red. Use unclipped positions here.
+            error = float(np.abs(rx[a:b+1] - x[a:b+1]).max())
+            if np.any(x[a:b+1] >= LINE):
+                error = math.inf
+            recovery = Recovery(error, float(v[a:b+1].max()), max(0., float(diff[a:].max())), cav_ahead)
+    restored = lag > LAG_MAX + EPS and recovery is not None and recovery.ok
+    needs_margin = lag > LAG_MAX + EPS and (ref.lag_limit > LAG_MAX + EPS or restored)
     short_margin = needs_margin and cross > limit - LAG_MARGIN_S + EPS
     active_limit = LAG_MAX if short_margin else ref.lag_limit
-    over = np.flatnonzero(diff > active_limit + EPS)
+    over = () if restored and not short_margin else np.flatnonzero(diff > active_limit + EPS)
     if len(over):
         when = int(over[0]) / HZ
     if future and stops > len(ref.events):
@@ -166,8 +213,8 @@ def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=
         reason = "miss_green"
     elif cross > limit + EPS:
         reason = "delay"
-    elif lag > ref.lag_limit + EPS:
-        reason = "lag"
+    elif lag > ref.lag_limit + EPS and not restored:
+        reason = "lag" if recovery is None else "not_restored"
     elif short_margin:
         reason = "lag_margin"
     elif stops > len(ref.events):
@@ -176,7 +223,7 @@ def assess(tick, ref, x, v, cross, insert, uncertain, bad_at, clipped, disjoint=
         reason = "min_gap"
     else:
         reason = "ok"
-    return Risk(reason, cross, cross-ref.cross, lag, stops, when, limit-cross, limit, insert)
+    return Risk(reason, cross, cross-ref.cross, lag, stops, when, limit-cross, limit, insert, recovery)
 
 
 def rear_bus(s, i):

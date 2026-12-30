@@ -33,6 +33,48 @@ def lag_changes(old, current):
     return {k: [old.get(k), current[k]] for k in sorted(changed)}
 
 
+def ranking_changes(old, current):
+    """C-only ordering study. An original ABC archive may predate both C extensions."""
+    ranking = {"TIME_RANKING", "RANK_START_S", "RANK_HEADWAYS_S"}
+    previous = {"DYNAMIC_LAG", "LAG_MARGIN_S"}
+    require(ranking | previous <= current.keys(), "缺少 C 组排序或动态位置参数")
+    changed = {k for k in old.keys() | current.keys() if k not in old or k not in current or old[k] != current[k]}
+    allowed = ranking | {"RANK_BUS_WINDOW"} | (previous - old.keys())
+    if "STOP_RECOVERY" not in old and current.get("STOP_RECOVERY") is False:
+        allowed.add("STOP_RECOVERY")
+    if "RECOVERY_GREEN_STEPS" not in old and current.get("STOP_RECOVERY") is False:
+        allowed.add("RECOVERY_GREEN_STEPS")
+    require(changed <= allowed, f"排序复跑混入其他参数变化 {sorted(changed - allowed)}")
+    return {k: [old.get(k), current[k]] for k in sorted(changed)}
+
+
+def recovery_changes(old, current):
+    """Require identical inputs. Old ABC archives predate the optional C switches."""
+    require(type(current.get("STOP_RECOVERY")) is bool and current.get("TIME_RANKING", False) is False,
+            "位置恢复复跑应使用第一阶段排序")
+    keys = {"STOP_RECOVERY", "RECOVERY_GREEN_STEPS"}
+    keys |= {"TIME_RANKING", "RANK_START_S", "RANK_HEADWAYS_S", "RANK_BUS_WINDOW",
+             "DYNAMIC_LAG", "LAG_MARGIN_S"} - old.keys()
+    changed = {k for k in old.keys() | current.keys() if k not in old or k not in current or old[k] != current[k]}
+    require(changed <= keys, f"位置恢复复跑混入其他参数变化 {sorted(changed - keys)}")
+    return {k: [old.get(k), current[k]] for k in sorted(changed)}
+
+
+def pairing(old, current):
+    """Preserve the original lag-only rerun when the ordering model is identical."""
+    keys = ("TIME_RANKING", "RANK_START_S", "RANK_HEADWAYS_S", "RANK_BUS_WINDOW")
+    lag = ("DYNAMIC_LAG", "LAG_MARGIN_S")
+    if ("STOP_RECOVERY" in current and old.get("STOP_RECOVERY") != current["STOP_RECOVERY"]) or (
+            current.get("STOP_RECOVERY") and old.get("RECOVERY_GREEN_STEPS") != current.get("RECOVERY_GREEN_STEPS")):
+        if "STOP_RECOVERY" not in old and not current["STOP_RECOVERY"] and current.get("TIME_RANKING"):
+            return "admission_order", ranking_changes(old, current)
+        return "stop_recovery", recovery_changes(old, current)
+    if all(k in old and old[k] == current.get(k) for k in keys) and any(
+            old.get(k) != current.get(k) for k in lag):
+        return "dynamic_lag", lag_changes(old, current)
+    return "admission_order", ranking_changes(old, current)
+
+
 def read_design(raw):
     """完整三组或仅重跑 C 的配对批次。每个来源保留本身的代码指纹。"""
     design = read_json(raw / "design.json")
@@ -62,9 +104,12 @@ def read_design(raw):
         for key in ("seeds", "window", "post_demand_s", "drain_after_post_s", "binaries"):
             require(old[key] == design[key], f"C 与原批次的 {key} 不一致")
         require(old["code"] == design["reference_code"], "A、B 组来源代码不符")
-        if design.get("c_policy") == "dynamic_lag":
-            require(design["parameter_change"] == lag_changes(old["design"], design["design"]),
-                    "动态位置约束的参数变更记录不符")
+        verifiers = {"dynamic_lag": lag_changes, "admission_order": ranking_changes,
+                     "stop_recovery": recovery_changes}
+        if design.get("c_policy") in verifiers:
+            verify = verifiers[design["c_policy"]]
+            require(design["parameter_change"] == verify(old["design"], design["design"]),
+                    "配对 C 组参数变更记录不符")
             paired = read_json(raw / "identical_inputs.json")
             require(set(paired) == {str(seed) for seed in seeds}, "配对清单的种子不完整")
             for seed in seeds:
@@ -95,6 +140,7 @@ def source_raw(raw, p, group):
 
 def parameters(design):
     p = SimpleNamespace(**design["design"], **design["window"])
+    p.STOP_RECOVERY = getattr(p, "STOP_RECOVERY", False)
     p.STOP_AFTER_COHORT = getattr(p, "STOP_AFTER_COHORT", False)
     p.end = p.warm + p.observe
     p.post = design["post_demand_s"]

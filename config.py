@@ -36,13 +36,28 @@ P = 0.30                         # 礼让系数
 THETA = 0.10                     # 换道激励门槛，m/s²
 B_SAFE = 4.0                     # 目标后车制动阈值，m/s²
 FIXED_D = 150.0                  # B 组后方公交净距阈值，m
-LAG_MAX = 1.0                    # C 组常规准入及停车班次的位置滞后上限，m
-DYNAMIC_LAG = True               # C 组对无需停车的参考轨迹补充审核，False 恢复固定上限
+LAG_MAX = 1.0                    # C 组常规准入及恢复后的基础位置滞后上限，m
+DYNAMIC_LAG = True               # 关闭时恢复固定上限，同时停用位置恢复
+STOP_RECOVERY = True             # 参考需停车时检查绿灯前恢复，False 回到虚拟公交修正版
+RECOVERY_GREEN_STEPS = 1         # 仅恢复补充准入，要求借道车在绿末前至少留几步，0 复现初版
 LAG_MARGIN_S = 0.05              # 补充准入从原班次过线预算中预留的预测误差，s
 DELAY_MAX = 0.2                  # C 组每班公交相对固定参考的累计过线时间容差，s
 RESERVE = 1.0                    # 距参考绿末小于此值时不再给正延误裕度，s
 BUFFER = 1.0                     # 主动清空时间余量，s
 CANDIDATES = None                # C 组按序详审至首辆通过或队列用尽，每步最多批准 1 辆。填 2 可复现旧上限
+TIME_RANKING = False            # 第一阶段按短时净位移排序。True 启用第二阶段的预计过线节时排序
+RANK_BUS_WINDOW = True          # 竞争时先审预计不挤占在途公交放行时间的候选，仅排序使用
+# 排序用的秒数。来自 1800+45、2550+90 的 A、B 组主窗排队放行中位数。
+# 首辆按公交、CAV、HDV。其后各行分别为绿灯内第 2、3、4、5、6 及以后车辆。
+# 各列依次为前车→后车 BB、BC、CB、CC、CH、HC、HH。少见的 BB 第 3 辆起合并统计。
+RANK_START_S = (1.143, 0.901, 0.961)
+RANK_HEADWAYS_S = (
+    (5.604, 5.060, 3.957, 3.215, 2.951, 3.563, 3.126),
+    (3.552, 3.821, 3.439, 2.362, 2.218, 2.646, 2.260),
+    (3.552, 3.338, 3.462, 2.248, 1.964, 2.336, 2.003),
+    (3.552, 3.087, 3.575, 2.119, 1.832, 2.166, 1.863),
+    (3.552, 2.753, 3.123, 1.972, 1.795, 1.991, 1.845),
+)
 REVIEW_S = 1.0                   # 规则定期复核间隔，s，状态变化也会触发
 THAW_CHECKS = 2                  # 连续多少次定期复核安全后解除冻结
 FORECAST_CYCLES = 10             # 异常保护上限。C 组常规审批按受影响公交的最迟过线时刻截止
@@ -193,7 +208,17 @@ def validate():
     _need(all(type(x) is bool for x in (CHECK_FRAMES, OPEN_REPORT)), "CHECK_FRAMES、OPEN_REPORT")
     if RUN_MODE == "analyze":
         return
+    _need(type(TIME_RANKING) is bool, "TIME_RANKING 应为 True 或 False")
+    _need(type(RANK_BUS_WINDOW) is bool, "RANK_BUS_WINDOW 应为 True 或 False")
+    _need(len(RANK_START_S) == 3 and len(RANK_HEADWAYS_S) == 5
+          and all(len(row) == 7 for row in RANK_HEADWAYS_S)
+          and all(type(v) in (int, float) and math.isfinite(v) and v > 0
+                  for row in (RANK_START_S, *RANK_HEADWAYS_S) for v in row),
+          "RANK_START_S 和 RANK_HEADWAYS_S 需要 3 个首车时间和 5 行 7 列正数时距")
     _need(type(DYNAMIC_LAG) is bool, "DYNAMIC_LAG 应为 True 或 False")
+    _need(type(STOP_RECOVERY) is bool, "STOP_RECOVERY 应为 True 或 False")
+    _need(type(RECOVERY_GREEN_STEPS) is int and 0 <= RECOVERY_GREEN_STEPS < GREEN * HZ,
+          "RECOVERY_GREEN_STEPS 应为非负整数，且小于一个绿灯的步数")
     _need(type(LAG_MARGIN_S) in (int, float) and math.isfinite(LAG_MARGIN_S) and LAG_MARGIN_S >= 0,
           "LAG_MARGIN_S 应为有限的非负秒数")
     _need(type(STOP_AFTER_COHORT) is bool, "STOP_AFTER_COHORT 应为 True 或 False")

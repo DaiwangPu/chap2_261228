@@ -6,7 +6,7 @@ import numpy as np
 from numba import njit
 
 from config import (
-    BUS_V, BUS_X, BUS, CAV, EPS, EXIT, ARRIVAL_EPS, GAP, HZ, LENGTH, MAX_FORECAST, N,
+    BUS_V, BUS_X, BUS, CAV, EPS, EXIT, ARRIVAL_EPS, GAP, HZ, LENGTH, LINE, MAX_FORECAST, N, STOP_TICKS,
 )
 from . import mobil as m
 from .physics import (
@@ -46,6 +46,31 @@ class Forecast:
     clear: float = math.inf
     conflict: bool = False
     unsafe: str = ""
+    applicant_cross: float = math.inf
+    applicant_uncertain: bool = True
+
+
+def _crossing(i, tick, span, short, keep, tail):
+    """Absolute J2 time, including a crossing in the compact bus-lane tail."""
+    if math.isfinite(short[4][i]):
+        return tick / HZ + short[4][i], short[3][i, YELLOW_RISK] >= 0
+    if tail is not None:
+        j = int(np.searchsorted(keep, i))
+        if j < len(keep) and keep[j] == i and math.isfinite(tail[4][j]):
+            uncertain = short[3][i, YELLOW_RISK] >= 0 or tail[3][j, YELLOW_RISK] >= 0
+            return (tick + span) / HZ + tail[4][j], bool(uncertain)
+    return math.inf, True
+
+
+def _ahead(k, x_bus, s, span, short, keep, tail):
+    """The sample at green onset precedes the first green acceleration."""
+    if 0 <= k <= span:
+        x, masks, kinds = short[0][k], short[2][k], s[:, KIND]
+    elif tail is not None and 0 < k-span < len(tail[0]):
+        x, masks, kinds = tail[0][k-span], tail[2][k-span], s[keep, KIND]
+    else:
+        return -1
+    return int(np.count_nonzero(((masks & 1) != 0) & (kinds == CAV) & (x >= x_bus) & (x < LINE)))
 
 
 class LocalFrame:
@@ -153,6 +178,14 @@ class LocalFrame:
             if virtual:
                 insert = insert - start if insert >= 0 else -1
                 bad = bad-start if bad >= start else -1
+            ahead = -1
+            green_k = ref.recovery_tick + STOP_TICKS - tick
+            if (ref.recovery_tick >= tick+start and green_k < len(bx) and math.isfinite(t)
+                    and t <= deadline(ref) + EPS):
+                ahead = _ahead(green_k, bx[green_k], s, span, short, keep, tail)
             risks[b] = assess(tick+start, ref, bx[start:], bv[start:], t, insert, uncertain,
-                              bad, due > MAX_FORECAST, disjoint)
-        return Forecast(risks, clear, conflict)
+                              bad, due > MAX_FORECAST, disjoint, ahead)
+        out = Forecast(risks, clear, conflict)
+        if i >= 0 and d == 0 and any(r.recovery is not None for r in risks.values()):
+            out.applicant_cross, out.applicant_uncertain = _crossing(i, tick, span, short, keep, tail)
+        return out

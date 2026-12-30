@@ -392,6 +392,11 @@ def narrate(raw, out, design, tables, figures):
             if getattr(p, "DYNAMIC_LAG", False):
                 doc.paragraph(f"C 常规位置阈值 {p.LAG_MAX:g} m。参考轨迹无停车时可按班次最低参考速度补充审核。"
                               f"过线预算中预留 {p.LAG_MARGIN_S:g} s，常规及慢响应均须通过，且短时社会车净收益为正。")
+                if getattr(p, "STOP_RECOVERY", False):
+                    margin = getattr(p, "RECOVERY_GREEN_STEPS", 0) / p.HZ
+                    doc.paragraph(f"参考需在红灯停车时，补充审批要求借道车在公交放行前的绿灯过线，"
+                                  f"两种预测均须预留至少 {margin:g} s 绿灯。公交在绿灯前最后 "
+                                  f"{p.STOP_S:g} s 恢复停车位置，绿初无借道车压在前方，恢复后至 J2 仍满足基础上限。")
 
     doc.section("checks", "控制行为与运行核查")
     rows = []
@@ -401,6 +406,25 @@ def narrate(raw, out, design, tables, figures):
     doc.table(["组别", "借道发令", "确认借道", "自主返回完成", "清空发令", "清空完成"], rows)
     doc.paragraph("按发令时刻入窗并追踪最终状态，上表为全部清单合计。行为记录用于解释共享效果。"
                   "三个方案共用改进 MOBIL，组间差异不能单独识别改进 MOBIL 的增益。")
+    if "ranked_grants" in tables:
+        c = audit[audit.group.eq("C")]
+        if getattr(p, "RANK_BUS_WINDOW", False):
+            doc.paragraph("同一步有多个候选时，排队模型预估挤占在途公交放行时间的申请在等待优先后靠后审核。"
+                          f"主窗有 {int(c.rank_deferred.sum())} 条此类候选记录，"
+                          f"其中 {int(c.rank_deferred_won.sum())} 条获批。该估计不能直接拒绝申请。")
+        doc.paragraph("同一优先级内先按预计能提前至少一个周期过线的社会车数量排序，再按社会车净节时、"
+                      "短时净位移与申请时刻排序。定期复查保留等待优先。公交占用放行位置，公交时间独立保护。")
+        doc.paragraph(f"主窗 {int(c.rank_ticks.sum())} 个竞争步中，{int(c.rank_reordered.sum())} 步顺序不同，"
+                      f"{int(c.rank_first_changed.sum())} 步首位变化，{int(c.rank_awarded.sum())} 步有借道批准。"
+                      f"其中 {int(c.rank_promoted.sum())} 次获批者在新排序中名次提前。"
+                      "顺序差异以同一快照的两套顺序比较，无法单独代表实际节时或获批对象变化。")
+        checked = tables["ranked_grants"].dropna(subset=["enter_error_s"])
+        if len(checked):
+            error = checked.enter_error_s.abs()
+            doc.paragraph(f"其中 {len(checked)} 次完成借道并沿公交道过线。按发令时刻的预计过线时刻复核，"
+                          f"{int(checked.cycle_error.eq(0).sum())} 次命中过线周期，"
+                          f"绝对误差均值 {error.mean():.3f} 秒，P95 为 {error.quantile(.95):.3f} 秒。"
+                          "只比较最终留在公交道的本次借道。保持原车道的反事实收益无法用同一辆车的实际轨迹直接验证。")
     if "lag_audit" in tables:
         check = tables["lag_audit"]
         c = audit[audit.group.eq("C")]
@@ -410,7 +434,19 @@ def narrate(raw, out, design, tables, figures):
             doc.paragraph(f"使用额外位置余量的班次中，两种预测距原截止时刻的最小余量为 "
                           f"{c.extra_min_margin_s.min():.6f} s。")
         if len(check):
-            doc.paragraph(f"主窗 {len(check)} 班公交中，实际位置滞后曾超过本班门槛 "
+            doc.paragraph(f"主窗使用虚拟公交扩展余量的借道指令共 {int(c.virtual_extra_issued.sum())} 次。"
+                          "另按预计入网步与主窗计划公交匹配，仅复核参考过线时刻一致且实车参考可扩展的主窗审批。"
+                          f"共 {int(check.virtual_checks.sum()):,} 条，其中虚拟最低速度为零 "
+                          f"{int(check.virtual_zero_vmin.sum()):,} 条，位置上限不一致 "
+                          f"{int(check.virtual_limit_mismatch.sum()):,} 条。同一申请重复审批会分别计数。")
+            if "recovery_checks" in check:
+                involved = check[check.recovery_checks.gt(0)]
+                doc.paragraph(f"主窗按发令统计，位置恢复补充批准 {int(c.recovery_issued.sum())} 次，"
+                              f"完成 {int(c.recovery_confirmed.sum())} 次。按公交计划统计，"
+                              f"{len(involved)} 班关联恢复审批，实测通过恢复核验 {int(involved.restored.eq(1).sum())} 班，"
+                              f"未通过 {int(involved.restored.eq(0).sum())} 班，缺少完整对照 {int(involved.restored.isna().sum())} 班。"
+                              "全程峰值保留恢复前的暂时滞后。对可恢复班次另核对恢复时刻起至过线的位置。")
+            doc.paragraph(f"主窗 {len(check)} 班公交中，全程位置滞后曾超过基础或动态门槛 "
                           f"{check.lag_excess_m.gt(0).sum()} 班，缺少完整位置对照 "
                           f"{check.lag_excess_m.isna().sum()} 班。实际过线晚于在线参考截止时刻 "
                           f"{check.deadline_excess_s.gt(0).sum()} 班，最大超出 {check.deadline_excess_s.max():.6f} s。"
@@ -437,6 +473,8 @@ def narrate(raw, out, design, tables, figures):
                   for w in notes.head(12).itertuples()])
     path = Path(os.path.relpath(raw, out)).as_posix()
     links = []
+    if "ranked_grants" in tables:
+        links.append(("C 组多车竞争步的获批申请", "ranked_grants.csv"))
     if "lag_audit" in tables:
         links.append(("C 组逐班预测与实测偏差", "lag_audit.csv"))
     if scoped:

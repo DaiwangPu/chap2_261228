@@ -293,7 +293,7 @@ def next_modes(s):
 
 
 @njit(cache=True)
-def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
+def _project(s, tick, horizon, slow, extend, stop_early, hold_green, post_cross_ticks):
     """Synchronous class-specific prediction, one identity even with two occupied lanes.
 
     The driver never observes a future SUMO state. 'wait=-1' is the single
@@ -329,6 +329,9 @@ def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
             crossing[i] = 0.0
             remaining -= 1
     end = horizon
+    # Only the virtual reference needs samples beyond J2. Leave the ordinary
+    # early exit (including its one-second minimum) and hard horizon intact.
+    stop_from = max(HZ, post_cross_ticks)
     for k in range(horizon + 1):
         x, v, mask = xx[k], vv[k], masks[k]
         for i in range(n):
@@ -359,7 +362,7 @@ def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
                 v[ghost] = BUS_V
             else:
                 mask[ghost] = 0
-        if k == horizon or (stop_early and not remaining and k >= HZ):
+        if k == horizon or (stop_early and not remaining and k >= stop_from):
             end = k
             break
         order_by_front(order, x)
@@ -412,13 +415,15 @@ def _project(s, tick, horizon, slow, extend, stop_early, hold_green):
             if x[i] < LINE <= x[i] + dx:
                 crossing[i] = (k + (LINE - x[i]) / dx) * DT
                 remaining -= 1
+                if not remaining and post_cross_ticks:
+                    stop_from = max(HZ, k + 1 + post_cross_ticks)
             if src[i] != dst[i] and k >= s[i, WAIT]:
                 prog[i], yaw[i] = lateral(prog[i], yaw[i], dx, kind, i == slow)
     return xx[:end + 1], vv[:end + 1], masks[:end + 1], status, crossing
 
 
 @njit(cache=True)
-def rollout(s, tick, horizon, slow=-1, extend=-1, stop_early=False):
+def rollout(s, tick, horizon, slow=-1, extend=-1, stop_early=False, post_cross_ticks=0):
     """Revisit a missed green from the original state, not from an impossible stop.
 
     A queued car can discover too late that its leader prevents it reaching
@@ -426,7 +431,7 @@ def rollout(s, tick, horizon, slow=-1, extend=-1, stop_early=False):
     the relevant green. Never alter SUMO's signals or allocate yellow capacity.
     """
     holds = np.full(len(s), -1, dtype=np.int64)
-    result = _project(s, tick, horizon, slow, extend, stop_early, holds)
+    result = _project(s, tick, horizon, slow, extend, stop_early, holds, post_cross_ticks)
     for _ in range(4):
         changed = False
         status = result[3]
@@ -440,5 +445,5 @@ def rollout(s, tick, horizon, slow=-1, extend=-1, stop_early=False):
                 changed = True
         if not changed:
             break
-        result = _project(s, tick, horizon, slow, extend, stop_early, holds)
+        result = _project(s, tick, horizon, slow, extend, stop_early, holds, post_cross_ticks)
     return result

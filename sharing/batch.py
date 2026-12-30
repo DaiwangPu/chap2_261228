@@ -83,7 +83,7 @@ def snapshot(raw, home):
 
 def paired_design(raw):
     """Validate the previous ABC design before starting any new simulation."""
-    from analysis.data import input_hashes, lag_changes, read_design, read_json, reference_raw, require
+    from analysis.data import input_hashes, pairing, read_design, read_json, reference_raw, require
 
     prior = reference_raw(raw, cfg.ANALYSIS_BATCH)
     old = read_design(prior)
@@ -91,9 +91,10 @@ def paired_design(raw):
     design = read_json(raw / "design.json")
     for key in ("seeds", "window", "post_demand_s", "drain_after_post_s", "binaries"):
         require(old[key] == design[key], f"当前 {key} 与原批次不一致")
-    design.update(stage="C_only", executed_groups=["C"], c_policy="dynamic_lag",
+    policy, changed = pairing(old["design"], design["design"])
+    design.update(stage="C_only", executed_groups=["C"], c_policy=policy,
                   reference=prior.parent.name, reference_design=scene.sha(prior / "design.json"),
-                  reference_code=old["code"], parameter_change=lag_changes(old["design"], design["design"]))
+                  reference_code=old["code"], parameter_change=changed)
     identities = {}
     for seed in cfg.SEEDS:
         src = prior / f"s{seed}"

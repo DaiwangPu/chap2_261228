@@ -1,4 +1,5 @@
 """Fixed-reference dynamic lag, independent of SUMO."""
+import math
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
@@ -8,12 +9,12 @@ import pandas as pd
 
 import config as cfg
 from analysis.data import lag_changes
-from analysis.lag import check_approvals, observed
+from analysis.lag import check_approvals, observed, virtual_checks
 from sharing import mobil as m
 from sharing.local import Forecast
-from sharing.physics import X
+from sharing.physics import X, rollout
 from sharing.policy import consider
-from sharing.priority import Reference, Stops, assess, deadline
+from sharing.priority import Reference, Stops, assess, deadline, make_reference
 
 
 def reference(speed=10., cross=10., stops=(), uncertain=False):
@@ -56,6 +57,67 @@ class DynamicLag(unittest.TestCase):
                     reference(cross=cfg.GREEN-.5), reference(cross=cfg.GREEN-1.1)):
             self.assertEqual(ref.lag_limit, 1.)
         self.assertFalse(check(reference(cross=cfg.GREEN-.2), .1, .001).ok)
+
+    def test_virtual_reference_matches_real_through_deadline(self):
+        # Same initial state and previous frozen service. Include the b0023
+        # departure from seed 6200 as well as a stop and a zero-budget green.
+        for start, kind in [(5957, "moving"), (11457, "stop"), (17280, "edge")]:
+            with self.subTest(kind=kind):
+                previous = make_reference(start - 50 * cfg.HZ, cfg.BUS_X, cfg.BUS_V)
+                args = (start, cfg.BUS_X, cfg.BUS_V, [previous])
+                real = make_reference(*args)
+                ghost = make_reference(*args, hypothetical=True)
+                last = math.ceil(deadline(ghost) * cfg.HZ - cfg.EPS) - start
+                self.assertGreater(len(ghost.v), last)
+                self.assertLess(len(ghost.v), cfg.MAX_FORECAST)
+                np.testing.assert_array_equal(ghost.v[:last+1], real.v[:last+1])
+                self.assertEqual((ghost.cross, ghost.v_min, ghost.lag_limit, ghost.events),
+                                 (real.cross, real.v_min, real.lag_limit, real.events))
+                if kind == "moving":
+                    self.assertGreater(ghost.lag_limit, 1.)
+                    risk = assess(start, ghost, ghost.x - 1.196, ghost.v, ghost.cross + .108,
+                                  0, False, -1, False)
+                    self.assertTrue(risk.ok)
+                else:
+                    self.assertEqual(ghost.lag_limit, 1.)
+                    if kind == "stop":
+                        self.assertTrue(ghost.events)
+                    else:
+                        self.assertAlmostEqual(deadline(ghost), ghost.cross)
+
+    def test_post_cross_tail_is_bounded_and_opt_in(self):
+        s = np.array([[cfg.BUS_X, cfg.BUS_V, cfg.BUS, 0., 0., 0., 0., -1.]])
+        plain = rollout(s, 5957, cfg.MAX_FORECAST, -1, -1, True)
+        k = len(plain[0]) - 1
+        self.assertEqual(k, math.ceil(plain[4][0] * cfg.HZ))
+        for horizon, steps in [(k, 2), (k+1, 3), (cfg.MAX_FORECAST, 2)]:
+            padded = rollout(s, 5957, horizon, -1, -1, True, steps)
+            self.assertEqual(len(padded[0]), min(k+steps, horizon) + 1)
+            np.testing.assert_array_equal(padded[4], plain[4])
+            for field in (0, 1, 2):
+                np.testing.assert_array_equal(padded[field][:k+1], plain[field])
+        with patch("sharing.priority.MAX_FORECAST", k):
+            clipped = make_reference(5957, cfg.BUS_X, cfg.BUS_V, hypothetical=True)
+            self.assertEqual((clipped.v_min, clipped.lag_limit), (0., 1.))
+
+    def test_reference_parity_over_all_five_departure_offsets(self):
+        # Observed initial entry ticks, seeds 6200 through 6204. A 50 s
+        # headway and 90 s cycle repeat after nine services.
+        headway = 50 * cfg.HZ
+        for first in (207, 30, 249, 76, 128):
+            previous = make_reference(first, cfg.BUS_X, cfg.BUS_V)
+            for start in range(first + headway, first + 10 * headway, headway):
+                with self.subTest(first=first, start=start):
+                    args = (start, cfg.BUS_X, cfg.BUS_V, [previous])
+                    ghost = make_reference(*args, hypothetical=True)
+                    previous = make_reference(*args)
+                    self.assertEqual(ghost.insert, 0)
+                    self.assertEqual(ghost.events, previous.events)
+                    self.assertEqual(ghost.uncertain, previous.uncertain)
+                    self.assertEqual(ghost.cross, previous.cross)
+                    self.assertEqual(ghost.v_min, previous.v_min)
+                    self.assertEqual(ghost.lag_limit, previous.lag_limit)
+                    self.assertGreater(len(ghost.v), math.ceil(deadline(ghost)*cfg.HZ-cfg.EPS)-start)
 
     def test_standard_and_supplemental_margins(self):
         ref = reference()
@@ -117,6 +179,22 @@ class DynamicLag(unittest.TestCase):
                 check_approvals(bad, c, p)
         with self.assertRaises(ValueError):
             check_approvals(a, c.assign(supplemented=0), p)
+
+    def test_audit_detects_early_truncation_only_for_comparable_services(self):
+        p = SimpleNamespace(HZ=5, EPS=1e-7, LAG_MAX=1., warm=900, end=4500)
+        ref = pd.DataFrame({"id": ["first", "stops", "no_trace"], "ref_cross": [1100., 1200., 1300.],
+                            "lag_limit_m": [1.5, 1., 1.6]})
+        frames = pd.DataFrame({"id": ["first", "first", "stops"], "tick": [5000, 5001, 5500]})
+        row = dict(tick=4500, entry_tick=5000, bus="virtual", ref_cross=1100., lag_limit=1., ref_v_min=0.)
+        reviews = pd.DataFrame([row, dict(row, lag_limit=1.5, ref_v_min=10.), dict(row, tick=4499),
+                                dict(row, tick=22500), dict(row, bus="first"),
+                                dict(row, entry_tick=5500, ref_cross=1200.),
+                                dict(row, ref_cross=1101.), dict(row, entry_tick=6000)])
+        result = virtual_checks(ref, frames, reviews, p)
+        self.assertEqual(result.virtual_checks.tolist(), [2, 0, 0])
+        self.assertEqual(result.virtual_zero_vmin.tolist(), [1, 0, 0])
+        self.assertEqual(result.virtual_limit_mismatch.tolist(), [1, 0, 0])
+        self.assertEqual(virtual_checks(ref, frames, reviews.iloc[:0], p).virtual_checks.sum(), 0)
 
     def test_actual_lag_and_deadline_are_separate_from_extra_delay(self):
         p = SimpleNamespace(HZ=5, EPS=1e-7, LAG_MAX=1., DELAY_MAX=.2,

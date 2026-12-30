@@ -19,7 +19,11 @@ FIELDS = {
                 " gain_m hold_bus_cross remaining marginal trial_slack scenario supplemented",
     "admissions": ("tick id application bus entry_tick ref_cross ref_v_min ref_stops lag_limit deadline "
                    "hold_cross normal_cross slow_cross normal_lag slow_lag normal_stops slow_stops "
-                   "gain_m extended"),
+                   "gain_m extended recovery recovery_tick "
+                   "normal_cav_cross normal_stop_error normal_stop_speed normal_late_lag normal_cav_ahead "
+                   "slow_cav_cross slow_stop_error slow_stop_speed slow_late_lag slow_cav_ahead"),
+    "ranking": ("tick id application since n_ready distance_rank time_rank fair gain_m "
+                "earlier later net_s own_s source_s target_s keep_cross enter_cross bus_excess_s"),
     "applications": "application id start end result",
     "union": "id start end classic improved",
     "protection": "tick bus ref_cross frozen " + CHECK,
@@ -55,7 +59,7 @@ class Records:
         self.counts = Counter()
         self.max_err = {"identity": 0.0, "first_step": 0.0, "identity_tick": 0, "first_step_tick": 0}
         for name, fields in FIELDS.items():
-            dense = name in ("traffic", "bus", "decisions", "trajectory", "requests", "protection",
+            dense = name in ("traffic", "bus", "decisions", "trajectory", "requests", "ranking", "protection",
                              "clearance", "validation", "paired", "hold", "follow")
             path = folder / (name + (".csv.gz" if dense else ".csv"))
             f = (gzip.open(path, "wt", encoding="utf-8", compresslevel=2, newline="")
@@ -75,6 +79,10 @@ class Records:
             raise KeyError((name, row.keys() - set(keys)))
         self.writers[name].writerow(row.get(k) for k in keys)
         self.counts[name] += 1
+
+    def rank(self, *row):
+        self.writers["ranking"].writerow(row)
+        self.counts["ranking"] += 1
 
     def in_window(self, tick):
         return self.window.warm * HZ <= tick < self.window.end * HZ
